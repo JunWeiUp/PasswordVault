@@ -11,6 +11,7 @@ import {
   findNoteBacklinks,
   isAiWritableCategory,
 } from "../ui/notes/knowledge";
+import { countNoteStats, extractNoteHeadings, notePalette } from "../ui/notes/paperTheme";
 
 const PASSWORD = "synthetic-preview-password";
 
@@ -181,4 +182,57 @@ test("notes support hierarchical folders, properties/slug, MD wikilinks/backlink
   await app.waitFor("text:自动注册目录");
   await app.press("id:nav-notes");
   await app.waitFor("id:cat-自动注册目录");
+
+  // 6. Morz paper workspace controls: knowledge drawer, width toggle, slash command panel
+  await app.press("id:note-drawer-toggle");
+  await app.waitFor("id:note-knowledge-drawer");
+  await app.press("id:note-drawer-tab-links");
+  await app.press("id:note-drawer-tab-info");
+  await app.waitFor("text:SQLCipher + blobs/");
+  await app.press("id:note-drawer-toggle");
+  await app.waitFor("id:note-knowledge-drawer", { state: "gone" });
+
+  await app.press("id:note-width-toggle");
+  await app.waitFor("text:宽幅");
+  await app.press("id:note-width-toggle");
+  await app.waitFor("text:标准");
+
+  await app.press("id:note-mode-edit");
+  await app.waitFor("id:note-slash-toggle");
+  await app.press("id:note-slash-toggle");
+  await app.waitFor("id:slash-todo");
+  await app.press("id:note-slash-toggle");
+  await app.waitFor("id:slash-todo", { state: "gone" });
+});
+
+test("paperTheme helpers resolve all four palettes, outline headings and todo stats", () => {
+  for (const theme of ["vault", "bluetopaz", "graphite", "morz"] as const) {
+    const pal = notePalette(theme);
+    expect(pal.bg.length).toBeGreaterThan(0);
+    expect(pal.accent.length).toBeGreaterThan(0);
+  }
+  const sample: any = {
+    id: "n-sample",
+    noteFormat: "rich-v1",
+    note: "",
+    noteDocument: {
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "本周待办" }] },
+        {
+          type: "taskList",
+          content: [
+            { type: "taskItem", attrs: { checked: true }, content: [{ type: "paragraph", content: [{ type: "text", text: "核对账单" }] }] },
+            { type: "taskItem", attrs: { checked: false }, content: [{ type: "paragraph", content: [{ type: "text", text: "季度复盘" }] }] },
+          ],
+        },
+        { type: "heading", attrs: { level: 3 }, content: [{ type: "text", text: "补充说明" }] },
+      ],
+    },
+  };
+  expect(extractNoteHeadings(sample)).toEqual([
+    { level: 2, text: "本周待办" },
+    { level: 3, text: "补充说明" },
+  ]);
+  expect(countNoteStats(sample)).toEqual({ words: 16, todoDone: 1, todoTotal: 2 });
 });

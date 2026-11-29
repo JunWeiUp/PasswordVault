@@ -8,9 +8,11 @@ import { noteLineNumbers, setNoteLineNumbers } from "../preferences";
 import { edit, toast, type Item } from "../store";
 import { c, fs, MONO } from "../theme";
 import { noteToMarkdown } from "./knowledge";
+import { notePalette, type NotePaperPalette } from "./paperTheme";
 
-export function NoteMarkdownPane(props: { item: Item; editable: boolean }) {
+export function NoteMarkdownPane(props: { item: Item; editable: boolean; paper?: NotePaperPalette }) {
   const item = () => props.item;
+  const pal = () => props.paper ?? notePalette("vault");
   const draft = signal(noteToMarkdown(props.item));
   const dirty = signal(false);
   const err = signal("");
@@ -113,34 +115,34 @@ export function NoteMarkdownPane(props: { item: Item; editable: boolean }) {
         }}
         onBlur={applyMarkdown}
         style={{
-          height: 440,
-          borderRadius: 8,
+          height: 460,
+          borderRadius: 10,
           borderWidth: 1,
-          borderColor: c().line,
-          backgroundColor: c().soft2,
+          borderColor: pal().line,
+          backgroundColor: pal().panel,
         }}
         styles={{
           gutter: {
-            backgroundColor: c().soft2,
+            backgroundColor: pal().panel,
             borderRightWidth: 1,
-            borderRightColor: c().line,
+            borderRightColor: pal().line,
             paddingLeft: 8,
             paddingRight: 10,
           },
           lineNumber: {
-            color: c().faint,
+            color: pal().faint,
             fontFamily: MONO,
             fontSize: fs(11.5),
           },
           activeLineNumber: {
-            color: c().ink2,
+            color: pal().ink2,
             fontWeight: "600",
           },
           activeLine: {
-            backgroundColor: c().soft,
+            backgroundColor: pal().codeBg,
           },
           content: {
-            color: c().ink,
+            color: pal().ink,
             paddingHorizontal: 14,
             paddingVertical: 10,
           },

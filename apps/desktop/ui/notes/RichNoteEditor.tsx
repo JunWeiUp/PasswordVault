@@ -1,4 +1,4 @@
-import { effect, keymap, signal, View } from "nsh";
+import { cleanup, effect, type JSX, keymap, signal, View } from "nsh";
 import { Input, TextView, RichEditor, command, undo, redo, insertTable, setTextSelection } from "nsh/base";
 import { Attachments, Files, NoteMarkdown, type Vault } from "passwordvault/native";
 import { Icon, type IconName } from "../icons";
@@ -19,6 +19,7 @@ import { patchFor, clone, documentFor, type Node, type Note, type Patch } from "
 import { project } from "./projection";
 import { registerNoteCapture } from "./capture";
 import { createNoteSession, equivalent, storedDocument } from "./rich-session";
+import { notePalette, type NotePaperPalette } from "./paperTheme";
 
 export type RichNoteEditorProps = {
   item: Note;
@@ -30,7 +31,32 @@ export type RichNoteEditorProps = {
   onOpenHistory?: () => void;
   showLineNumbers?: boolean;
   onToggleLineNumbers?: () => void;
+  paper?: NotePaperPalette;
+  floatingToolbar?: boolean;
 };
+
+const floatingToolbarSlot = signal<(() => JSX.Element) | null>(null);
+
+/** Renders the active editor's floating format pill bar fixed above the bottom status bar. */
+export function NoteFloatingToolbarHost() {
+  return (
+    <If when={!!floatingToolbarSlot()}>
+      <View
+        testID="note-floating-toolbar-host"
+        style={{
+          position: "absolute",
+          left: 16,
+          right: 16,
+          bottom: 14,
+          alignItems: "center",
+          pointerEvents: "none",
+        }}
+      >
+        {floatingToolbarSlot()?.()}
+      </View>
+    </If>
+  );
+}
 
 type ImageLoadItem = {
   attachmentId: string;
@@ -85,8 +111,10 @@ function patchImageSrcsInDoc(doc: Node, srcMap: Map<string, string>, altMap?: Ma
 export function RichNoteEditor(props: RichNoteEditorProps) {
   const session = signal<ReturnType<typeof createNoteSession> | null>(null);
   const error = signal(""); const blocked = signal(false); const revision = signal(0);
-  const panel = signal<"link" | "file" | "find" | "wikilink" | null>(null);
+  const panel = signal<"link" | "file" | "find" | "wikilink" | "slash" | null>(null);
   const link = signal(""); const file = signal(""); const find = signal(""); const wikiQuery = signal(""); const busy = signal(false);
+  const contentHeight = signal(280);
+  const pal = () => props.paper ?? notePalette("vault");
   const measuredLines = signal<MeasuredLine[]>([]);
   const anchorCount = signal(1);
   const selectionHead = signal<number | null>(null);
@@ -232,7 +260,7 @@ export function RichNoteEditor(props: RichNoteEditorProps) {
     clearMeasureTimers();
     stop?.(); stopSel?.();
     const old = session(); old?.setEditable(false); session.set(null); old?.dispose();
-    measuredLines.set([]); selectionHead.set(null); imageStates.set([]); pendingExternal.set(null);
+    measuredLines.set([]); selectionHead.set(null); imageStates.set([]); pendingExternal.set(null); contentHeight.set(280);
     owner = item.id; generation++; initialized = false; localDirty = false; blocked.set(false); error.set(""); dismiss();
     if (item.noteFormat === "rich-v1" && !item.noteDocument) return;
     initialized = true;
@@ -379,50 +407,62 @@ export function RichNoteEditor(props: RichNoteEditorProps) {
       .filter((t) => !q || t.toLowerCase().includes(q))
       .slice(0, 6);
   };
-  return <View style={{ gap: 0 }}>
-    <If when={props.editable && !!session() && !blocked()}>
-      <View role="toolbar" accessibilityLabel="笔记格式" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", minHeight: fs(34), gap: 2, paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: c().line, marginBottom: 14 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: c().field, borderRadius: 6, padding: 2, gap: 1 }}>
-          <Tool label="正文" glyph="正文" compactText disabled={!writable()} onPress={() => run(command("setParagraph"))} />
-          <Tool label="标题 1" glyph="H1" compactText disabled={!writable()} onPress={() => run(command("toggleHeading", { level: 1 }))} />
-          <Tool label="标题 2" glyph="H2" compactText disabled={!writable()} onPress={() => run(command("toggleHeading", { level: 2 }))} />
-          <Tool label="标题 3" glyph="H3" compactText disabled={!writable()} onPress={() => run(command("toggleHeading", { level: 3 }))} />
-        </View>
-        <Divider />
-        <Tool label="粗体" glyph="B" bold disabled={!writable()} onPress={() => run(command("toggleBold"))} />
-        <Tool label="斜体" glyph="I" italic disabled={!writable()} onPress={() => run(command("toggleItalic"))} />
-        <Tool label="下划线" glyph="U" underline disabled={!writable()} onPress={() => run(command("toggleUnderline"))} />
-        <Tool label="删除线" glyph="S" strike disabled={!writable()} onPress={() => run(command("toggleStrike"))} />
-        <Divider />
-        <Tool label="项目列表" glyph="•≡" disabled={!writable()} onPress={() => run(command("toggleBulletList"))} />
-        <Tool label="编号列表" glyph="1." disabled={!writable()} onPress={() => run(command("toggleOrderedList"))} />
-        <Tool label="待办" glyph="☑" disabled={!writable()} onPress={() => run(command("toggleTaskList"))} />
-        <Tool label="引用" glyph="❝" disabled={!writable()} onPress={() => run(command("toggleBlockquote"))} />
-        <Tool label="代码块" glyph="{ }" compactText disabled={!writable()} onPress={() => run(command("toggleCodeBlock"))} />
-        <Divider />
-        <Tool label="链接" icon="link" disabled={!writable()} onPress={() => panel.set("link")} />
-        <Tool label="插入双链 [[]]" glyph="[[]]" compactText disabled={!writable()} onPress={() => panel.set("wikilink")} />
-        <Tool label="图片或附件" icon="paper" disabled={!writable() || !props.vault} onPress={() => panel.set("file")} />
-        <Tool label="表格" icon="grid" disabled={!writable()} onPress={() => run(insertTable({ rows: 3, cols: 2, withHeaderRow: true }))} />
-        <Divider />
-        <Tool label="撤销" glyph="↶" disabled={!writable()} onPress={() => run(undo())} />
-        <Tool label="重做" glyph="↷" disabled={!writable()} onPress={() => run(redo())} />
-        <Tool label="查找" icon="search" onPress={() => panel.set("find")} />
-        <Divider />
-        <Tool testID="note-line-numbers-toggle" label={showLineNumbers() ? "隐藏行号" : "显示行号"} icon="lineNumbers" glyph="行号" compactText selected={showLineNumbers()} onPress={toggleLineNumbers} />
-        <If when={!!props.onMilestone}>
-          <Divider />
-          <Tool label="保存里程碑版本" icon="pin" glyph="里程碑" compactText disabled={!writable()} onPress={() => { save(); props.onMilestone?.(); }} />
+  function execSlash(kind: string) {
+    dismiss();
+    if (kind === "h2") run(command("toggleHeading", { level: 2 }));
+    else if (kind === "todo") run(command("toggleTaskList"));
+    else if (kind === "quote") run(command("toggleBlockquote"));
+    else if (kind === "code") run(command("toggleCodeBlock"));
+    else if (kind === "table") run(insertTable({ rows: 3, cols: 2, withHeaderRow: true }));
+    else if (kind === "wikilink") panel.set("wikilink");
+    else if (kind === "file" && props.vault) panel.set("file");
+  }
+  const renderPanel = () => (
+    <If when={!!panel()}>
+      <View
+        testID="note-editor-inline-panel"
+        style={{
+          gap: 6,
+          marginTop: props.floatingToolbar ? 0 : 0,
+          marginBottom: props.floatingToolbar ? 8 : 12,
+          padding: 9,
+          borderRadius: 11,
+          borderWidth: 1,
+          borderColor: pal().line,
+          backgroundColor: pal().pillBg,
+          maxWidth: props.floatingToolbar ? 560 : undefined,
+          width: props.floatingToolbar ? "100%" : undefined,
+          boxShadow: props.floatingToolbar ? "0 10px 28px rgba(27,42,68,0.16)" : undefined,
+          pointerEvents: "auto",
+        }}
+      >
+        <If when={panel() === "slash"} else={
+          <Row>
+            <If when={panel() === "link"}><Input value={link()} onChange={({ value }) => link.set(value)} placeholder="https:// 或 mailto: 链接" accessibilityLabel="笔记链接" style={{ flex: 1 }} /><Btn label="应用链接" onPress={() => { if (/^(https?:\/\/|mailto:)/i.test(link())) { run(command("setLink", { href: link() })); dismiss(); } }} /></If>
+            <If when={panel() === "wikilink"}><Input value={wikiQuery()} onChange={({ value }) => wikiQuery.set(value)} placeholder="输入或选择要引用的笔记标题" accessibilityLabel="双链目标笔记" onSubmit={() => insertWikilink(wikiQuery())} style={{ flex: 1 }} /><Btn label="插入 [[]]" disabled={!wikiQuery().trim()} onPress={() => insertWikilink(wikiQuery())} /></If>
+            <If when={panel() === "file"}><Btn label="选择本地文件…" kind="primary" disabled={busy()} onPress={() => void pickAndImportFile()} /><Input value={file()} onChange={({ value }) => file.set(value)} placeholder="或输入图片/PDF/Word 本地路径（上限 100 MB）" accessibilityLabel="附件文件路径" style={{ flex: 1 }} /><Btn label={busy() ? "导入中…" : "导入"} disabled={busy() || !file()} onPress={() => void importFile()} /></If>
+            <If when={panel() === "find"}><Input value={find()} onChange={({ value }) => find.set(value)} placeholder="查找正文" accessibilityLabel="查找笔记正文" style={{ flex: 1 }} /><Btn label="查找下一个" onPress={findNext} /></If>
+            <Tool pal={pal()} label="取消" icon="x" onPress={dismiss} />
+          </Row>
+        }>
+          <View style={{ gap: 6 }}>
+            <Row style={{ justifyContent: "space-between", paddingHorizontal: 4 }}>
+              <T size={11} weight="600" color={pal().muted}>斜杠指令 · 快速插入内容块</T>
+              <Tool pal={pal()} label="关闭斜杠指令" icon="x" onPress={dismiss} />
+            </Row>
+            <Row gap={6} wrap>
+              <Btn testID="slash-h2" label="§ 二级标题" kind="ghost" onPress={() => execSlash("h2")} />
+              <Btn testID="slash-todo" label="☑ 待办清单" kind="ghost" onPress={() => execSlash("todo")} />
+              <Btn testID="slash-quote" label="❝ 引用块" kind="ghost" onPress={() => execSlash("quote")} />
+              <Btn testID="slash-code" label="{ } 代码块" kind="ghost" onPress={() => execSlash("code")} />
+              <Btn testID="slash-table" label="▦ 表格" kind="ghost" onPress={() => execSlash("table")} />
+              <Btn testID="slash-wikilink" label="[[ 双链" kind="ghost" onPress={() => execSlash("wikilink")} />
+              <If when={!!props.vault}>
+                <Btn testID="slash-file" label="📎 加密附件" kind="ghost" onPress={() => execSlash("file")} />
+              </If>
+            </Row>
+          </View>
         </If>
-      </View>
-      <If when={!!panel()}><View style={{ gap: 6, marginBottom: 12 }}>
-        <Row>
-          <If when={panel() === "link"}><Input value={link()} onChange={({ value }) => link.set(value)} placeholder="https:// 或 mailto: 链接" accessibilityLabel="笔记链接" style={{ flex: 1 }} /><Btn label="应用链接" onPress={() => { if (/^(https?:\/\/|mailto:)/i.test(link())) { run(command("setLink", { href: link() })); dismiss(); } }} /></If>
-          <If when={panel() === "wikilink"}><Input value={wikiQuery()} onChange={({ value }) => wikiQuery.set(value)} placeholder="输入或选择要引用的笔记标题" accessibilityLabel="双链目标笔记" onSubmit={() => insertWikilink(wikiQuery())} style={{ flex: 1 }} /><Btn label="插入 [[]]" disabled={!wikiQuery().trim()} onPress={() => insertWikilink(wikiQuery())} /></If>
-          <If when={panel() === "file"}><Btn label="选择本地文件…" kind="primary" disabled={busy()} onPress={() => void pickAndImportFile()} /><Input value={file()} onChange={({ value }) => file.set(value)} placeholder="或输入图片/PDF/Word 本地路径（上限 100 MB）" accessibilityLabel="附件文件路径" style={{ flex: 1 }} /><Btn label={busy() ? "导入中…" : "导入"} disabled={busy() || !file()} onPress={() => void importFile()} /></If>
-          <If when={panel() === "find"}><Input value={find()} onChange={({ value }) => find.set(value)} placeholder="查找正文" accessibilityLabel="查找笔记正文" style={{ flex: 1 }} /><Btn label="查找下一个" onPress={findNext} /></If>
-          <Tool label="取消" icon="x" onPress={dismiss} />
-        </Row>
         <If when={panel() === "wikilink" && wikiMatches().length > 0}>
           <Row gap={6} wrap>
             {wikiMatches().map((title) => (
@@ -430,7 +470,104 @@ export function RichNoteEditor(props: RichNoteEditorProps) {
             ))}
           </Row>
         </If>
-      </View></If>
+      </View>
+    </If>
+  );
+  const renderToolbar = () => (
+    <If when={props.editable && !!session() && !blocked()}>
+      <View
+        testID={props.floatingToolbar ? "note-floating-toolbar" : "note-top-toolbar"}
+        style={
+          props.floatingToolbar
+            ? { alignItems: "center", pointerEvents: "auto" }
+            : undefined
+        }
+      >
+        <View
+          role="toolbar"
+          accessibilityLabel="笔记格式"
+          style={
+            props.floatingToolbar
+              ? {
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 2,
+                  paddingHorizontal: 9,
+                  paddingVertical: 5,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: pal().line,
+                  backgroundColor: pal().pillBg,
+                  boxShadow: "0 8px 26px rgba(27,42,68,0.15)",
+                }
+              : {
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  minHeight: fs(34),
+                  gap: 2,
+                  paddingBottom: 6,
+                  borderBottomWidth: 1,
+                  borderBottomColor: pal().line,
+                  marginBottom: 14,
+                }
+          }
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: pal().codeBg, borderRadius: 6, padding: 2, gap: 1 }}>
+            <Tool pal={pal()} label="正文" glyph="正文" compactText disabled={!writable()} onPress={() => run(command("setParagraph"))} />
+            <Tool pal={pal()} label="标题 1" glyph="H1" compactText disabled={!writable()} onPress={() => run(command("toggleHeading", { level: 1 }))} />
+            <Tool pal={pal()} label="标题 2" glyph="H2" compactText disabled={!writable()} onPress={() => run(command("toggleHeading", { level: 2 }))} />
+            <Tool pal={pal()} label="标题 3" glyph="H3" compactText disabled={!writable()} onPress={() => run(command("toggleHeading", { level: 3 }))} />
+          </View>
+          <Divider color={pal().line} />
+          <Tool pal={pal()} label="粗体" glyph="B" bold disabled={!writable()} onPress={() => run(command("toggleBold"))} />
+          <Tool pal={pal()} label="斜体" glyph="I" italic disabled={!writable()} onPress={() => run(command("toggleItalic"))} />
+          <Tool pal={pal()} label="下划线" glyph="U" underline disabled={!writable()} onPress={() => run(command("toggleUnderline"))} />
+          <Tool pal={pal()} label="删除线" glyph="S" strike disabled={!writable()} onPress={() => run(command("toggleStrike"))} />
+          <Divider color={pal().line} />
+          <Tool pal={pal()} label="项目列表" glyph="•≡" disabled={!writable()} onPress={() => run(command("toggleBulletList"))} />
+          <Tool pal={pal()} label="编号列表" glyph="1." disabled={!writable()} onPress={() => run(command("toggleOrderedList"))} />
+          <Tool pal={pal()} label="待办" glyph="☑" disabled={!writable()} onPress={() => run(command("toggleTaskList"))} />
+          <Tool pal={pal()} label="引用" glyph="❝" disabled={!writable()} onPress={() => run(command("toggleBlockquote"))} />
+          <Tool pal={pal()} label="代码块" glyph="{ }" compactText disabled={!writable()} onPress={() => run(command("toggleCodeBlock"))} />
+          <Divider color={pal().line} />
+          <Tool pal={pal()} label="链接" icon="link" disabled={!writable()} onPress={() => panel.set("link")} />
+          <Tool pal={pal()} label="插入双链 [[]]" glyph="[[]]" compactText disabled={!writable()} onPress={() => panel.set("wikilink")} />
+          <Tool pal={pal()} label="图片或附件" icon="paper" disabled={!writable() || !props.vault} onPress={() => panel.set("file")} />
+          <Tool pal={pal()} label="表格" icon="grid" disabled={!writable()} onPress={() => run(insertTable({ rows: 3, cols: 2, withHeaderRow: true }))} />
+          <Divider color={pal().line} />
+          <Tool pal={pal()} label="撤销" glyph="↶" disabled={!writable()} onPress={() => run(undo())} />
+          <Tool pal={pal()} label="重做" glyph="↷" disabled={!writable()} onPress={() => run(redo())} />
+          <Tool pal={pal()} label="查找" icon="search" onPress={() => panel.set("find")} />
+          <Divider color={pal().line} />
+          <Tool pal={pal()} testID="note-slash-toggle" label="斜杠指令" glyph="/ 指令" compactText selected={panel() === "slash"} disabled={!writable()} onPress={() => panel.set(panel() === "slash" ? null : "slash")} />
+          <Tool pal={pal()} testID="note-line-numbers-toggle" label={showLineNumbers() ? "隐藏行号" : "显示行号"} icon="lineNumbers" glyph="行号" compactText selected={showLineNumbers()} onPress={toggleLineNumbers} />
+          <If when={!!props.onMilestone}>
+            <Divider color={pal().line} />
+            <Tool pal={pal()} label="保存里程碑版本" icon="pin" glyph="里程碑" compactText disabled={!writable()} onPress={() => { save(); props.onMilestone?.(); }} />
+          </If>
+        </View>
+      </View>
+    </If>
+  );
+  const renderFloatingOverlay = () => (
+    <View style={{ alignItems: "center", maxWidth: "100%", pointerEvents: "none" }}>
+      {renderPanel()}
+      {renderToolbar()}
+    </View>
+  );
+  if (props.floatingToolbar) {
+    floatingToolbarSlot.set(renderFloatingOverlay);
+    cleanup(() => {
+      if (floatingToolbarSlot() === renderFloatingOverlay) floatingToolbarSlot.set(null);
+    });
+  }
+  return <View style={{ gap: 0 }}>
+    <If when={!props.floatingToolbar}>
+      {renderToolbar()}
+      {renderPanel()}
     </If>
     <If when={!!pendingExternal()}>
       <View testID="live-sync-banner" style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: c().blueLine, backgroundColor: c().blueSoft, marginBottom: 10 }}>
@@ -487,7 +624,11 @@ export function RichNoteEditor(props: RichNoteEditorProps) {
     <If when={!!session()} else={<TextView document={props.item.noteDocument ? project(props.item.noteDocument) : project(documentFor({ id: props.item.id, note: props.item.note, noteFormat: "plain" }))} links="report" onLinkPress={() => {}} />}>
       <Each of={session() ? [session()!] : []} key={editor => editor}>{editor => <RichEditor editor={editor()} editable={!!props.editable && !blocked()} testID="note-rich-editor" accessibilityLabel="笔记正文" onChange={() => scheduleSave(300)} onBlur={save}
         onSelectionChange={({ selection }) => selectionHead.set(selection.head)}
-        onContentSizeChange={() => measureNow(false)}
+        onContentSizeChange={({ contentSize }) => {
+          const h = Math.max(260, Math.ceil(contentSize.height) + 40);
+          if (Math.abs(h - contentHeight()) >= 2) contentHeight.set(h);
+          measureNow(false);
+        }}
         onLayout={() => scheduleMeasure(16)}
         contentLayer={
           <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, pointerEvents: "none" }}>
@@ -542,48 +683,48 @@ export function RichNoteEditor(props: RichNoteEditorProps) {
             </If>
           </View>
         }
-        style={{ height: 520 }}
+        style={{ height: contentHeight() }}
         styles={{
           content: {
-            fontSize: fs(14.5),
-            lineHeight: fs(25),
-            color: c().ink,
+            fontSize: fs(15),
+            lineHeight: fs(27),
+            color: pal().ink,
             paddingVertical: 8,
             paddingLeft: showLineNumbers() ? metrics().contentPaddingLeft : 2,
             paddingRight: 2,
           },
-          listMarker: { color: c().muted },
-          taskCheckbox: { width: 16, height: 16, marginRight: 8, borderWidth: 1, borderColor: c().line, borderRadius: 3 },
+          listMarker: { color: pal().muted },
+          taskCheckbox: { width: 16, height: 16, marginRight: 8, borderWidth: 1.5, borderColor: pal().faint, borderRadius: 4 },
           nodes: {
-            paragraph: { fontSize: fs(14.5), lineHeight: fs(25), marginTop: 0, marginBottom: 10, color: c().ink },
-            "heading[level=1]": { fontSize: fs(21), lineHeight: fs(30), fontWeight: "700", marginTop: 8, marginBottom: 12, color: c().ink },
-            "heading[level=2]": { fontSize: fs(17.5), lineHeight: fs(26), fontWeight: "600", marginTop: 22, marginBottom: 8, color: c().ink },
-            "heading[level=3]": { fontSize: fs(15.5), lineHeight: fs(24), fontWeight: "600", marginTop: 16, marginBottom: 6, color: c().ink },
+            paragraph: { fontSize: fs(15), lineHeight: fs(27), marginTop: 0, marginBottom: 12, color: pal().ink },
+            "heading[level=1]": { fontSize: fs(22), lineHeight: fs(31), fontWeight: "700", marginTop: 10, marginBottom: 12, color: pal().ink },
+            "heading[level=2]": { fontSize: fs(18), lineHeight: fs(27), fontWeight: "600", marginTop: 24, marginBottom: 10, color: pal().ink },
+            "heading[level=3]": { fontSize: fs(15.5), lineHeight: fs(24), fontWeight: "600", marginTop: 18, marginBottom: 6, color: pal().ink },
             blockquote: {
-              borderLeftWidth: 3,
-              borderLeftColor: c().blueLine,
-              backgroundColor: c().soft2,
-              borderRadius: 6,
+              borderLeftWidth: 2.5,
+              borderLeftColor: pal().quoteBar,
+              backgroundColor: pal().quoteBg,
+              borderRadius: 8,
               paddingLeft: 14,
-              paddingRight: 12,
-              paddingVertical: 8,
-              marginTop: 6,
-              marginBottom: 14,
-              color: c().ink2,
-              lineHeight: fs(23),
+              paddingRight: 14,
+              paddingVertical: 10,
+              marginTop: 8,
+              marginBottom: 16,
+              color: pal().ink2,
+              lineHeight: fs(24),
             },
-            bulletList: { paddingLeft: 20, marginTop: 2, marginBottom: 12 },
-            orderedList: { paddingLeft: 20, marginTop: 2, marginBottom: 12 },
-            taskList: { paddingLeft: 4, marginTop: 2, marginBottom: 12 },
-            listItem: { lineHeight: fs(24), marginBottom: 5 },
-            codeBlock: { backgroundColor: c().soft2, borderWidth: 1, borderColor: c().line, padding: 12, borderRadius: 8, marginTop: 6, marginBottom: 14, fontFamily: MONO, fontSize: fs(13), lineHeight: fs(21) },
-            horizontalRule: { borderBottomWidth: 1, borderBottomColor: c().line, marginVertical: 16 },
-            tableCell: { borderWidth: 1, borderColor: c().line, padding: 8, fontSize: fs(13), lineHeight: fs(20) },
-            tableHeader: { borderWidth: 1, borderColor: c().line, padding: 8, backgroundColor: c().soft2, fontWeight: "600", fontSize: fs(12.5), lineHeight: fs(20) },
+            bulletList: { paddingLeft: 20, marginTop: 2, marginBottom: 14 },
+            orderedList: { paddingLeft: 20, marginTop: 2, marginBottom: 14 },
+            taskList: { paddingLeft: 4, marginTop: 4, marginBottom: 14 },
+            listItem: { lineHeight: fs(25), marginBottom: 6 },
+            codeBlock: { backgroundColor: pal().panel, borderWidth: 1, borderColor: pal().line, padding: 12, borderRadius: 8, marginTop: 6, marginBottom: 14, fontFamily: MONO, fontSize: fs(13), lineHeight: fs(21) },
+            horizontalRule: { borderBottomWidth: 1, borderBottomColor: pal().line2, marginVertical: 18 },
+            tableCell: { borderWidth: 1, borderColor: pal().line, padding: 9, fontSize: fs(13.5), lineHeight: fs(21), color: pal().ink },
+            tableHeader: { borderWidth: 1, borderColor: pal().line, padding: 9, backgroundColor: pal().thBg, fontWeight: "600", fontSize: fs(12.5), lineHeight: fs(20), color: pal().ink2 },
           },
           marks: {
-            code: { fontFamily: MONO, fontSize: fs(13), backgroundColor: c().soft2, color: c().blue, paddingHorizontal: 4, borderRadius: 4 },
-            link: { color: c().blue },
+            code: { fontFamily: MONO, fontSize: fs(13), backgroundColor: pal().codeBg, color: pal().accent, paddingHorizontal: 5, borderRadius: 4 },
+            link: { color: pal().accent },
           },
         }}
         classes={{
@@ -595,16 +736,20 @@ export function RichNoteEditor(props: RichNoteEditorProps) {
     </If>
   </View>;
 }
-function Divider() { return <View style={{ width: 1, height: 14, backgroundColor: c().line, marginHorizontal: 3 }} />; }
-function Tool(props: { testID?: string; label: string; glyph?: string; icon?: IconName; onPress: () => void; disabled?: boolean; selected?: boolean; compactText?: boolean; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean }) {
+function Divider(props: { color?: string }) { return <View style={{ width: 1, height: 14, backgroundColor: props.color ?? c().line, marginHorizontal: 3 }} />; }
+function Tool(props: { pal?: NotePaperPalette; testID?: string; label: string; glyph?: string; icon?: IconName; onPress: () => void; disabled?: boolean; selected?: boolean; compactText?: boolean; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean }) {
+  const accent = () => props.pal?.accent ?? c().blue;
+  const accentSoft = () => props.pal?.accentSoft ?? c().blueSoft;
+  const ink2 = () => props.pal?.ink2 ?? c().ink2;
+  const hoverBg = () => props.pal?.accentSoft ?? c().field;
   return <View testID={props.testID} role="button" accessibilityLabel={props.label} tooltip={props.label} accessibilityState={{ disabled: !!props.disabled, selected: !!props.selected }} onPress={props.disabled ? undefined : props.onPress}
-    style={{ flexDirection: "row", gap: 4, minWidth: 26, height: 26, paddingHorizontal: props.compactText ? 7 : 5, borderRadius: 5, alignItems: "center", justifyContent: "center", cursor: props.disabled ? "default" : "pointer", opacity: props.disabled ? 0.4 : 1, backgroundColor: props.selected ? c().blueSoft : "transparent" }}
-    hoverStyle={{ backgroundColor: c().field }}>
+    style={{ flexDirection: "row", gap: 4, minWidth: 26, height: 26, paddingHorizontal: props.compactText ? 7 : 5, borderRadius: 6, alignItems: "center", justifyContent: "center", cursor: props.disabled ? "default" : "pointer", opacity: props.disabled ? 0.4 : 1, backgroundColor: props.selected ? accentSoft() : "transparent" }}
+    hoverStyle={{ backgroundColor: hoverBg() }}>
     <If when={!!props.icon}>
-      <Icon name={props.icon!} size={13} tint={props.selected ? c().blue : c().ink2} />
+      <Icon name={props.icon!} size={13} tint={props.selected ? accent() : ink2()} />
     </If>
     <If when={!!props.glyph}>
-      <T size={props.compactText ? 11.5 : 13} weight={props.bold ? "700" : "500"} color={props.selected ? c().blue : c().ink2} style={{ fontStyle: props.italic ? "italic" : "normal", textDecorationLine: props.underline ? "underline" : props.strike ? "line-through" : "none" }}>{props.glyph}</T>
+      <T size={props.compactText ? 11.5 : 13} weight={props.bold ? "700" : "500"} color={props.selected ? accent() : ink2()} style={{ fontStyle: props.italic ? "italic" : "normal", textDecorationLine: props.underline ? "underline" : props.strike ? "line-through" : "none" }}>{props.glyph}</T>
     </If>
   </View>;
 }
