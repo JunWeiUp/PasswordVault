@@ -324,7 +324,7 @@ export function SegmentedChoice<T extends string>(props: {
 
 // --- Sheets ----------------------------------------------------------------
 
-type SheetSpec = { width?: number; render: (close: () => void) => JSX.Element };
+type SheetSpec = { width?: number; marginTop?: number; render: (close: () => void) => JSX.Element };
 const sheet = signal<SheetSpec | null>(null);
 export const openSheet = (spec: SheetSpec) => sheet.set(spec);
 export const closeSheet = () => sheet.set(null);
@@ -340,7 +340,7 @@ export function SheetHost() {
         onOpenChange={({ open: visible }) => !visible && closeSheet()}
         backdropStyle={{ backgroundColor: c().backdrop }}
         style={{
-          alignSelf: "center", marginTop: 90, width: sheet()?.width ?? 520, maxHeight: "86%",
+          alignSelf: "center", marginTop: sheet()?.marginTop ?? 90, width: sheet()?.width ?? 520, maxWidth: "92%", maxHeight: "88%",
           backgroundColor: c().surface, borderRadius: radius.sheet, borderWidth: 1, borderColor: c().line,
           padding: 22, gap: 10, boxShadow: "0 12px 30px rgba(27,42,68,0.25)",
         }}

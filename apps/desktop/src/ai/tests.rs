@@ -334,18 +334,27 @@ fn encrypted_session_pair_grant_approval_revoke_and_audit() {
             .len(),
         1
     );
-    // Ending leases (and locking) brings the approval sheet back; "until lock" is refused for passwords.
+    // Ending leases (and locking) brings the approval sheet back. The owner chooses the
+    // length (any field may last until lock) but not beyond the cap or with an unknown scope.
     control(&s, json!({"op":"end_leases"})).unwrap();
     let worker = ask(false);
     assert_eq!(
-        answer(json!({"allow":true,"leaseSeconds":0})).unwrap_err(),
+        answer(json!({"allow":true,"leaseSeconds":LEASE_MAX_SECONDS + 1})).unwrap_err(),
         "InvalidData"
     );
     assert_eq!(
-        answer(json!({"allow":true,"leaseSeconds":LEASE_SECONDS})).unwrap()["ok"],
+        answer(json!({"allow":true,"leaseSeconds":60,"leaseScope":"everything"})).unwrap_err(),
+        "InvalidData"
+    );
+    assert_eq!(
+        answer(json!({"allow":true,"leaseSeconds":0})).unwrap()["ok"],
         true
     );
     assert_eq!(worker.join().unwrap().unwrap()["approval"], "leaseStarted");
+    let leases = control(&s, json!({"op":"status"})).unwrap()["leases"].clone();
+    assert_eq!(leases[0]["secondsLeft"], Value::Null);
+    assert_eq!(leases[0]["field"], "password");
+    control(&s, json!({"op":"end_leases"})).unwrap();
     // A clipboard-only lease does not cover a reveal request.
     let worker = ask(true);
     answer(json!({"allow":false})).unwrap();
@@ -1578,4 +1587,120 @@ fn crowded_or_unlabeled_custom_fields_fold_into_the_note() {
 
     drop(s);
     std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn owner_chosen_lease_scope_and_default_skip_repeat_approvals() {
+    let _flow = FLOW.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("pv-ai-lease-{}", id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = Arc::new(VaultSession::new(dir.to_string_lossy().into()).unwrap());
+    core(
+        &s,
+        json!({"op":"create","password":"test-only-master-pass"}),
+    )
+    .unwrap();
+    core(&s,json!({"op":"save","item":{"id":"lease-a","type":"password","title":"Lease A","username":"a","password":"test-only-a","note":"","tags":[],"isDeleted":false,
+        "customFields":[{"id":"cf1","label":"API","kind":"concealed","value":"test-only-a-api"}]}})).unwrap();
+    core(&s,json!({"op":"save","item":{"id":"lease-b","type":"password","title":"Lease B","username":"b","password":"test-only-b","note":"","tags":[],"isDeleted":false}})).unwrap();
+    control(
+        &s,
+        json!({"op":"configure","aiAccessEnabled":true,"aiAccessScopes":{"accounts":true}}),
+    )
+    .unwrap();
+    let pair = control(&s, json!({"op":"pair","name":"lease client"})).unwrap();
+    let token = pair["token"].clone();
+    let read = |id: &str, field: &str| {
+        let (session, t, id, field) = (s.clone(), token.clone(), id.to_string(), field.to_string());
+        std::thread::spawn(move || {
+            request(
+                &session,
+                json!({"op":"read","id":id,"field":field,"token":t,"delivery":"reveal"}),
+            )
+        })
+    };
+    let pending = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(p) = state().pending.values().find(|p| p.answer.is_none()) {
+                break p.view.clone();
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // The owner's default is validated, kept without dropping existing leases, and shown on the sheet.
+    for bad in [
+        json!({"seconds":LEASE_MAX_SECONDS + 1,"scope":"field"}),
+        json!({"seconds":60,"scope":"all"}),
+        json!({"seconds":60,"scope":"entry","extra":1}),
+    ] {
+        assert_eq!(
+            control(&s, json!({"op":"configure","aiAccessLeaseDefault":bad})).unwrap_err(),
+            "InvalidData"
+        );
+    }
+    control(
+        &s,
+        json!({"op":"configure","aiAccessLeaseDefault":{"seconds":3600,"scope":"entry"}}),
+    )
+    .unwrap();
+    // Entry scope: one approval covers every secret field of that entry only.
+    let worker = read("lease-a", "password");
+    let view = pending();
+    assert_eq!(
+        view["leaseDefault"],
+        json!({"seconds":3600,"scope":"entry"})
+    );
+    assert!(view["leaseChoices"].as_array().unwrap().contains(&json!(0)));
+    control(&s, json!({"op":"approve","requestId":view["requestId"],"allow":true,"leaseSeconds":3600,"leaseScope":"entry"})).unwrap();
+    assert_eq!(worker.join().unwrap().unwrap()["value"], "test-only-a");
+    let out = read("lease-a", "custom:cf1").join().unwrap().unwrap();
+    assert_eq!(
+        (out["value"].as_str(), out["approval"].as_str()),
+        (Some("test-only-a-api"), Some("lease"))
+    );
+    // Saving only the default does not end active leases.
+    control(
+        &s,
+        json!({"op":"configure","aiAccessLeaseDefault":{"seconds":900,"scope":"field"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        read("lease-a", "password").join().unwrap().unwrap()["approval"],
+        "lease"
+    );
+    // Another entry still asks; approving with client scope then covers every readable entry.
+    let worker = read("lease-b", "password");
+    let view = pending();
+    assert_eq!(view["item"], "Lease B");
+    control(&s, json!({"op":"approve","requestId":view["requestId"],"allow":true,"leaseSeconds":0,"leaseScope":"client"})).unwrap();
+    assert_eq!(worker.join().unwrap().unwrap()["value"], "test-only-b");
+    let leases = control(&s, json!({"op":"status"})).unwrap()["leases"].clone();
+    assert!(
+        leases
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["entryId"] == LEASE_ANY && l["secondsLeft"].is_null())
+    );
+    // Exclusions are a policy change: they end leases and still fail closed.
+    control(
+        &s,
+        json!({"op":"configure","aiAccessExcludedEntries":{"lease-b":true}}),
+    )
+    .unwrap();
+    assert!(state().leases.is_empty());
+    assert_eq!(
+        read("lease-b", "password").join().unwrap().unwrap_err(),
+        "UnscopedOrMissing"
+    );
+    // Lock clears client-wide leases too.
+    let worker = read("lease-a", "password");
+    let view = pending();
+    control(&s, json!({"op":"approve","requestId":view["requestId"],"allow":true,"leaseSeconds":0,"leaseScope":"client"})).unwrap();
+    worker.join().unwrap().unwrap();
+    Ai::cancel_pending();
+    assert!(state().leases.is_empty());
+    core(&s, json!({"op":"lock"})).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -235,3 +235,38 @@ test("WASM generate keeps character mode and supports validated passphrases", ()
   assert.throws(() => call(vault, { op: "generate", mode: "passphrase", separator: "/" }));
   vault.free();
 });
+
+test("WASM matches supports explicit *.subdomain wildcards without weakening HTTPS or PSL guards", () => {
+  const { vault } = open();
+  call(vault, {
+    op: "save",
+    item: {
+      id: "aws-wild",
+      type: "password",
+      title: "AWS",
+      url: "*.signin.aws.amazon.com",
+      username: "ops",
+      password: "secret",
+    },
+  });
+  call(vault, {
+    op: "save",
+    item: {
+      id: "bad-psl",
+      type: "password",
+      title: "TooBroad",
+      url: "*.com",
+      username: "bad",
+      password: "secret",
+    },
+  });
+  const m1 = call(vault, { op: "matches", origin: "https://ap-southeast-2.signin.aws.amazon.com" });
+  assert.equal(m1.length, 1);
+  assert.equal(m1[0].id, "aws-wild");
+  const m2 = call(vault, { op: "matches", origin: "https://us-east-1.signin.aws.amazon.com" });
+  assert.equal(m2.length, 1);
+  assert.equal(call(vault, { op: "matches", origin: "http://us-east-1.signin.aws.amazon.com" }).length, 0);
+  assert.equal(call(vault, { op: "matches", origin: "https://signin.aws.amazon.com" }).length, 0);
+  assert.equal(call(vault, { op: "matches", origin: "https://anything.com" }).length, 0);
+  vault.free();
+});

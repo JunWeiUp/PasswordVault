@@ -24,9 +24,18 @@ import {
   clearAccountBadge,
 } from "./login-reminders";
 const HOST = "com.securepass.vault.native_v2";
+const NATIVE_PORT_IDLE_MS = 20_000;
+const SAVE_SYNC_WAIT_MS = 4_000;
 let core: typeof import("./core") | undefined;
 let serial: Promise<unknown> = Promise.resolve();
 let readGeneration = 0;
+let activeSync: Promise<void> | undefined;
+let nativePort: chrome.runtime.Port | undefined;
+let nativePortIdleTimer: ReturnType<typeof setTimeout> | undefined;
+let nativePortQueue: Promise<unknown> = Promise.resolve();
+let activeNativeRequest:
+  | { resolve: (value: any) => void; reject: (error: Error) => void }
+  | undefined;
 let autoLockLoaded = false;
 let autoLockEnabled = false;
 let autoLockMinutes = 60;
@@ -39,23 +48,96 @@ const autoLockReady = (async () => {
   autoLockLoaded = true;
 })();
 
+function closeNativePort(error?: Error) {
+  clearTimeout(nativePortIdleTimer);
+  nativePortIdleTimer = undefined;
+  const port = nativePort;
+  nativePort = undefined;
+  const pending = activeNativeRequest;
+  activeNativeRequest = undefined;
+  if (port) {
+    try {
+      port.disconnect();
+    } catch {
+      /* already closed */
+    }
+  }
+  if (pending) {
+    pending.reject(error ?? new Error("native-unavailable"));
+  }
+}
+
+function scheduleNativePortIdleClose() {
+  clearTimeout(nativePortIdleTimer);
+  nativePortIdleTimer = setTimeout(() => {
+    if (!activeNativeRequest) closeNativePort();
+  }, NATIVE_PORT_IDLE_MS);
+}
+
+function ensureNativePort(): chrome.runtime.Port {
+  if (nativePort) return nativePort;
+  const port = chrome.runtime.connectNative(HOST);
+  nativePort = port;
+  port.onMessage.addListener((message) => {
+    if (nativePort !== port) return;
+    const pending = activeNativeRequest;
+    activeNativeRequest = undefined;
+    scheduleNativePortIdleClose();
+    pending?.resolve(message);
+  });
+  port.onDisconnect.addListener(() => {
+    if (nativePort !== port) return;
+    const message = chrome.runtime.lastError?.message;
+    nativePort = undefined;
+    closeNativePort(new Error(nativeTransportError(message ?? "native-unavailable")));
+  });
+  return port;
+}
+
+async function sendNative(payload: Record<string, unknown>) {
+  if (typeof chrome.runtime.connectNative !== "function") {
+    try {
+      return await chrome.runtime.sendNativeMessage(HOST, payload);
+    } catch (error) {
+      throw new Error(nativeTransportError(error));
+    }
+  }
+  const run = nativePortQueue.then(
+    () =>
+      new Promise<any>((resolve, reject) => {
+        clearTimeout(nativePortIdleTimer);
+        nativePortIdleTimer = undefined;
+        let port: chrome.runtime.Port;
+        try {
+          port = ensureNativePort();
+        } catch (error) {
+          reject(new Error(nativeTransportError(error)));
+          return;
+        }
+        activeNativeRequest = { resolve, reject };
+        try {
+          port.postMessage(payload);
+        } catch (error) {
+          closeNativePort(new Error(nativeTransportError(error)));
+        }
+      }),
+  );
+  nativePortQueue = run.catch(() => {});
+  return run;
+}
+
 async function mode(): Promise<string> {
   return (await chrome.storage.local.get("mode")).mode ?? "native";
 }
 async function native(request: Record<string, unknown>) {
   const { token } = await chrome.storage.local.get("token");
   const { syncToken } = await chrome.storage.local.get("syncToken");
-  let response;
-  try {
-    response = await chrome.runtime.sendNativeMessage(HOST, {
-      version: 2,
-      token,
-      syncToken,
-      ...request,
-    });
-  } catch (error) {
-    throw new Error(nativeTransportError(error));
-  }
+  const response = await sendNative({
+    version: 2,
+    token,
+    syncToken,
+    ...request,
+  });
   if (!response?.ok) {
     clearInlineOffers();
     cancelPasskeys();
@@ -141,18 +223,40 @@ async function updateSyncAlarm() {
   else await chrome.alarms.clear("offline-sync");
 }
 async function synchronize() {
-  if ((await mode()) !== "native" || !(await queuedCount())) {
+  if (activeSync) return activeSync;
+  const run = (async () => {
+    if ((await mode()) !== "native" || !(await queuedCount())) {
+      await updateSyncAlarm();
+      return;
+    }
+    const s = await native({ op: "status" });
+    if (s.syncReady === true) {
+      await syncQueue(async (login, id) => {
+        const result = await native({ op: "sync-save", ...login, id });
+        if (result.data?.saved !== true) throw new Error("failed");
+      });
+    } else if (s.unlocked && s.paired === true) await syncQueue(deliverQueued);
     await updateSyncAlarm();
-    return;
+  })();
+  activeSync = run;
+  try {
+    await run;
+  } finally {
+    if (activeSync === run) activeSync = undefined;
   }
-  const s = await native({ op: "status" });
-  if (s.syncReady === true) {
-    await syncQueue(async (login, id) => {
-      const result = await native({ op: "sync-save", ...login, id });
-      if (result.data?.saved !== true) throw new Error("failed");
-    });
-  } else if (s.unlocked && s.paired === true) await syncQueue(deliverQueued);
-  await updateSyncAlarm();
+}
+function refreshBadge(tabId: number, origin: string) {
+  const work = serial.then(async () => {
+    try {
+      const current = await currentTab(tabId);
+      if (current.origin !== origin) return;
+      const accounts = await requestCore({ op: "matches", origin });
+      setAccountBadge(tabId, origin, accounts.length);
+    } catch {
+      clearAccountBadge(tabId);
+    }
+  });
+  serial = work.catch(() => {});
 }
 async function handle(request: Record<string, any>, validateSave?: () => Promise<void>) {
   switch (request.action) {
@@ -511,11 +615,17 @@ async function handle(request: Record<string, any>, validateSave?: () => Promise
           password: request.password,
         }, validateSave);
         await updateSyncAlarm();
-        try {
-          await synchronize();
-        } catch {
+        let syncTimer: ReturnType<typeof setTimeout> | undefined;
+        const syncPromise = synchronize().catch(() => {
           /* retained for retry */
-        }
+        });
+        await Promise.race([
+          syncPromise,
+          new Promise<void>((resolve) => {
+            syncTimer = setTimeout(resolve, SAVE_SYNC_WAIT_MS);
+          }),
+        ]);
+        clearTimeout(syncTimer);
         queued = (await queuedCount()) > 0;
       } else {
         await validateSave?.();
@@ -533,15 +643,7 @@ async function handle(request: Record<string, any>, validateSave?: () => Promise
         });
       }
       clearPending(tab.id);
-      try {
-        const accounts = await requestCore({
-          op: "matches",
-          origin: tab.origin,
-        });
-        setAccountBadge(tab.id, tab.origin, accounts.length);
-      } catch {
-        clearAccountBadge(tab.id);
-      }
+      if (!queued) refreshBadge(tab.id, tab.origin);
       return { queued };
     }
     default:

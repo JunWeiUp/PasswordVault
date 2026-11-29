@@ -4,7 +4,7 @@ import { cleanup, effect, signal, View } from "nsh";
 export { AiWorkspacePage } from "./Workspace";
 import { Dialog } from "nsh/base";
 import { Ai } from "passwordvault/native";
-import { Banner, Btn, Row, T, Toggle } from "../kit";
+import { Banner, Btn, Row, SegmentedChoice, T, Toggle } from "../kit";
 import { call, coreApi, noteCategories, phase, refreshItems, settings as vaultSettings, toast, vaultInstance } from "../store";
 import { c } from "../theme";
 export const status = signal<any>({ settings: {}, pending: [] });
@@ -41,6 +41,28 @@ export async function setCategoryAiWritable(cat: string, allow: boolean) {
   }));
   toast(allow ? `已允许 AI 自动保存「${clean}」目录` : `已关闭「${clean}」目录的 AI 自动保存`);
 }
+/** Lease lengths in seconds (0 = until the vault locks); "once" asks again next time. */
+export const LEASE_DURATIONS: readonly (readonly [string, string])[] = [
+  ["once", "仅本次"], ["300", "5 分钟"], ["900", "15 分钟"], ["3600", "1 小时"], ["14400", "4 小时"], ["28800", "8 小时"], ["0", "直到锁定"],
+];
+export const LEASE_SCOPES: readonly (readonly ["field" | "entry" | "client", string])[] = [
+  ["field", "仅此字段"], ["entry", "此条目全部"], ["client", "所有条目"],
+];
+export const LEASE_SCOPE_NOTES: Record<string, string> = {
+  field: "只对这个条目的这个字段免确认",
+  entry: "这个条目的密码、私钥、隐藏字段等都免确认",
+  client: "该客户端读取任何已开放条目的敏感字段都免确认（钱包、已隐藏条目除外）",
+};
+export type LeaseDefault = { seconds: number; scope: "field" | "entry" | "client" };
+/** Owner's saved default; falls back to a 15-minute single-field lease. */
+export const leaseDefault = (): LeaseDefault => {
+  const v = aiSettings().aiAccessLeaseDefault;
+  const seconds = typeof v?.seconds === "number" && v.seconds >= 0 && v.seconds <= 86400 ? v.seconds : 900;
+  const scope = v?.scope === "entry" || v?.scope === "client" ? v.scope : "field";
+  return { seconds, scope };
+};
+export const leaseDurationLabel = (seconds: number | null | undefined) =>
+  seconds == null || seconds === 0 ? "直到锁定" : LEASE_DURATIONS.find(([k]) => k === String(seconds))?.[1] ?? `${Math.round(seconds / 60)} 分钟`;
 /** Mount exactly once beside the app's other overlay hosts. */
 export function AiApprovalHost() {
   if (!desktopCapabilities.ai) return null;
@@ -75,7 +97,20 @@ export function AiApprovalHost() {
     seenNoteChangeKey = key;
   });
   const p = () => phase() === "unlocked" ? status().pending[0] : undefined;
-  const answer = (allow: boolean, leaseSeconds?: number) => void change({ op: "approve", requestId: p().requestId, allow, ...(leaseSeconds === undefined ? {} : { leaseSeconds }) });
+  const answer = (allow: boolean, lease?: LeaseDefault) => void change({ op: "approve", requestId: p().requestId, allow, ...(lease === undefined ? {} : { leaseSeconds: lease.seconds, leaseScope: lease.scope }) });
+  // Each new request starts from the owner's saved default (sent with the request).
+  const duration = signal("900");
+  const scope = signal<LeaseDefault["scope"]>("field");
+  let shownRequest: string | undefined;
+  effect(() => {
+    const req = p();
+    if (!req || req.requestId === shownRequest) return;
+    shownRequest = req.requestId;
+    const d = req.leaseDefault ?? leaseDefault();
+    duration.set(String(d.seconds));
+    scope.set(d.scope === "entry" || d.scope === "client" ? d.scope : "field");
+  });
+  const allow = () => duration() === "once" ? answer(true) : answer(true, { seconds: Number(duration()), scope: scope() });
   const secret = () => p()?.kind === "secret";
   const reveal = () => p()?.delivery === "reveal";
   const title = () => !secret() ? "允许 AI 访问这个条目？" : p()?.grant ? `允许 AI 访问此条目并读取${aiFieldLabel(p()?.field)}？` : `允许 AI 读取${aiFieldLabel(p()?.field)}？`;
@@ -93,12 +128,20 @@ export function AiApprovalHost() {
         <Banner tone="warn" title="AI 将看到明文" style={{ marginBottom: 0 }}>内容会进入 AI 客户端上下文，之后撤销权限也无法收回。</Banner>
       </If>
     </If>
+    <If when={secret()}>
+      <View testID="ai-lease-picker" style={{ gap: 8 }}>
+        <T size={12} color={c().muted}>之后多久内不再询问</T>
+        <SegmentedChoice testID="ai-lease-duration" wrap value={duration()} options={LEASE_DURATIONS} onChange={(v) => duration.set(v)} />
+        <If when={duration() !== "once"}>
+          <SegmentedChoice testID="ai-lease-scope" value={scope()} options={LEASE_SCOPES} onChange={(v) => scope.set(v)} />
+          <T size={11} color={scope() === "client" ? c().orange : c().muted}>{`${LEASE_SCOPE_NOTES[scope()]}；锁定、暂停或撤销客户端后立即失效，可在 AI 工作台随时结束。`}</T>
+        </If>
+      </View>
+    </If>
     <Row gap={8} wrap>
       <Btn label="拒绝" onPress={() => answer(false)} />
       <View style={{ flex: 1 }} />
-      <If when={secret() && p()?.leaseUntilLock}><Btn label="锁定前免确认" tooltip="此客户端在锁定前再次读取该字段无需确认" onPress={() => answer(true, 0)} /></If>
-      <If when={secret()}><Btn label={`${p()?.leaseMinutes ?? 15} 分钟内免确认`} tooltip="此客户端在这段时间内再次读取该字段无需确认，可随时结束" onPress={() => answer(true, (p()?.leaseMinutes ?? 15) * 60)} /></If>
-      <Btn label={secret() ? "允许一次" : "允许访问"} kind="primary" onPress={() => answer(true)} />
+      <Btn testID="ai-approve-btn" label={!secret() ? "允许访问" : duration() === "once" ? "允许一次" : `允许 · ${leaseDurationLabel(Number(duration()))}内免确认`} kind="primary" onPress={() => secret() ? allow() : answer(true)} />
     </Row>
     <T size={10.5} color={c().faint}>请求 {p()?.requestId} · 60 秒未确认将自动拒绝</T>
   </Dialog></If>;

@@ -105,19 +105,12 @@ pub(super) fn rebuild(
             ],
         ))?;
         if let Some(urls) = item["url"].as_str() {
-            for entry in urls.split(|c: char| c.is_whitespace() || c == ',') {
-                if let Ok(url) =
-                    url::Url::parse(entry).or_else(|_| url::Url::parse(&format!("https://{entry}")))
-                {
-                    if let Some(host) = url
-                        .host_str()
-                        .filter(|_| matches!(url.scheme(), "http" | "https"))
-                    {
-                        storage(conn.execute(
-                            "INSERT OR IGNORE INTO browser_query_hosts VALUES(?1,?2)",
-                            rusqlite::params![host, id],
-                        ))?;
-                    }
+            for entry in urls.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+                if let Some(host) = crate::utilities::site_entry_index_host(entry) {
+                    storage(conn.execute(
+                        "INSERT OR IGNORE INTO browser_query_hosts VALUES(?1,?2)",
+                        rusqlite::params![host, id],
+                    ))?;
                 }
             }
         }
@@ -182,19 +175,37 @@ pub(super) fn query(conn: &Connection, root: &[u8; 32], vault: &str, req: &Value
     let host = url
         .host_str()
         .filter(|_| matches!(url.scheme(), "http" | "https"))
-        .ok_or(VaultError::InvalidData)?;
-    let mut statement = storage(conn.prepare("SELECT i.id,i.payload FROM browser_query_items i JOIN browser_query_hosts h ON h.id=i.id WHERE h.host=?1 AND (?2 IS NULL OR i.id=?2) ORDER BY i.ordinal"))?;
-    let rows = storage(statement.query_map(
-        rusqlite::params![
-            host,
-            if req["op"] == "fill" {
-                Some(req["id"].as_str().ok_or(VaultError::InvalidData)?)
-            } else {
-                None
-            }
-        ],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
-    ))?;
+        .ok_or(VaultError::InvalidData)?
+        .to_ascii_lowercase();
+    let mut keys = vec![host.clone()];
+    let mut rest = host.as_str();
+    while let Some((_, tail)) = rest.split_once('.') {
+        if tail.contains('.') {
+            keys.push(format!("*.{tail}"));
+        }
+        rest = tail;
+    }
+    let placeholders = (0..keys.len())
+        .map(|i| format!("?{}", i + 2))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT DISTINCT i.id,i.payload,i.ordinal FROM browser_query_items i JOIN browser_query_hosts h ON h.id=i.id WHERE (?1 IS NULL OR i.id=?1) AND h.host IN ({placeholders}) ORDER BY i.ordinal"
+    );
+    let mut statement = storage(conn.prepare(&sql))?;
+    let target_id: Option<&str> = if req["op"] == "fill" {
+        Some(req["id"].as_str().ok_or(VaultError::InvalidData)?)
+    } else {
+        None
+    };
+    let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(keys.len() + 1);
+    params_vec.push(&target_id);
+    for k in &keys {
+        params_vec.push(k);
+    }
+    let rows = storage(statement.query_map(params_vec.as_slice(), |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+    }))?;
     let mut items = Vec::new();
     let result = (|| {
         for row in rows {
@@ -341,5 +352,41 @@ mod tests {
             .unwrap()["password"],
             "old"
         );
+    }
+
+    #[test]
+    fn cold_queries_support_wildcard_subdomains_without_loading_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = DiskVault::new(dir.path()).unwrap();
+        v.create("fixture").unwrap();
+        run(
+            &mut v,
+            json!({"op":"save","item":{"id":"aws","type":"password","title":"AWS","url":"*.signin.aws.amazon.com","username":"ops","password":"secret","accounts":[{"id":"ex1","username":"ops","password":"other"}]}}),
+        )
+        .unwrap();
+        v.release_document();
+        assert!(!v.unlocked.as_ref().unwrap().document_loaded);
+        let hits = run(
+            &mut v,
+            json!({"op":"matches","origin":"https://ap-southeast-2.signin.aws.amazon.com"}),
+        )
+        .unwrap();
+        assert_eq!(hits.as_array().unwrap().len(), 2);
+        assert_eq!(hits[0]["id"], "aws");
+        assert_eq!(hits[1]["accountId"], "ex1");
+        assert_eq!(
+            run(
+                &mut v,
+                json!({"op":"fill","origin":"https://us-east-1.signin.aws.amazon.com","id":"aws","accountId":"ex1"})
+            )
+            .unwrap()["password"],
+            "other"
+        );
+        assert!(run(
+            &mut v,
+            json!({"op":"fill","origin":"http://us-east-1.signin.aws.amazon.com","id":"aws"})
+        )
+        .is_err());
+        assert!(!v.unlocked.as_ref().unwrap().document_loaded);
     }
 }

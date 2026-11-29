@@ -30,11 +30,39 @@ struct Pending {
     view: Value,
     expires: Instant,
     answer: Option<bool>,
-    /// Requested by the approver: skip approval for this client/entry/field for
-    /// this many seconds; 0 means until the vault locks (low-sensitivity fields only).
-    lease: Option<u64>,
+    /// Requested by the approver: skip approval for this many seconds (0 = until the
+    /// vault locks) over the chosen scope.
+    lease: Option<(u64, LeaseScope)>,
+}
+/// How far an approved lease reaches for the same client.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LeaseScope {
+    /// Only the requested field of the requested entry.
+    Field,
+    /// Every secret field of the requested entry.
+    Entry,
+    /// Every secret field of every entry the client may already read.
+    Client,
+}
+impl LeaseScope {
+    fn parse(v: &Value) -> Option<Self> {
+        match v.as_str().unwrap_or("field") {
+            "field" => Some(Self::Field),
+            "entry" => Some(Self::Entry),
+            "client" => Some(Self::Client),
+            _ => None,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Field => "field",
+            Self::Entry => "entry",
+            Self::Client => "client",
+        }
+    }
 }
 /// In-memory only: never persisted, dropped on lock and on any policy change.
+/// `entry`/`field` of [`LEASE_ANY`] widen the lease to every entry/secret field.
 #[derive(Clone)]
 struct Lease {
     client: String,
@@ -43,7 +71,27 @@ struct Lease {
     reveal: bool,
     expires: Option<Instant>,
 }
+/// Default lease length offered on the approval sheet when the owner set none.
 const LEASE_SECONDS: u64 = 15 * 60;
+/// Longest timed lease the owner may choose; "until lock" (0) is always allowed too.
+const LEASE_MAX_SECONDS: u64 = 24 * 60 * 60;
+/// Durations offered on the approval sheet (0 = until the vault locks).
+const LEASE_CHOICES: [u64; 6] = [5 * 60, 15 * 60, 60 * 60, 4 * 60 * 60, 8 * 60 * 60, 0];
+const LEASE_ANY: &str = "*";
+fn valid_lease_seconds(seconds: u64) -> bool {
+    seconds <= LEASE_MAX_SECONDS
+}
+/// Owner-chosen default from `aiAccessLeaseDefault` ({seconds, scope}); invalid or missing
+/// values fall back to a 15-minute single-field lease.
+fn lease_default(settings: &Value) -> (u64, LeaseScope) {
+    let v = &settings["aiAccessLeaseDefault"];
+    let seconds = v["seconds"]
+        .as_u64()
+        .filter(|s| valid_lease_seconds(*s))
+        .unwrap_or(LEASE_SECONDS);
+    let scope = LeaseScope::parse(&v["scope"]).unwrap_or(LeaseScope::Field);
+    (seconds, scope)
+}
 /// A write refused for chat-redaction placeholders mints a one-shot ticket so the AI can
 /// retry the same operation once through its shell, where clients resolve placeholders.
 struct Ticket {
@@ -67,14 +115,10 @@ fn reserve_add(st: &mut State, client: &str, now: Instant) -> Result<()> {
     recent.push(now);
     Ok(())
 }
-/// Fields whose disclosure is low impact may stay approved until the vault locks.
-fn low_sensitivity(field: &str) -> bool {
-    matches!(field, "phone" | "address1" | "address2" | "postalCode")
-}
 fn lease_matches(l: &Lease, client: &str, entry: &str, field: &str, reveal: bool) -> bool {
     l.client == client
-        && l.entry == entry
-        && l.field == field
+        && (l.entry == LEASE_ANY || l.entry == entry)
+        && (l.field == LEASE_ANY || l.field == field)
         && (l.reveal || !reveal)
         && l.expires.is_none_or(|t| t > Instant::now())
 }
@@ -476,8 +520,11 @@ fn request_inner(s: &VaultSession, r: Value, request_id: &str, digest: &str) -> 
                     "grant": false,
                     "field": json!(field),
                     "delivery": json!(if reveal { "reveal" } else { "clipboard" }),
-                    "leaseUntilLock": low_sensitivity(&field),
-                    "leaseMinutes": LEASE_SECONDS / 60,
+                    "leaseChoices": LEASE_CHOICES,
+                    "leaseDefault": {
+                        "seconds": lease_default(&d["settings"]).0,
+                        "scope": lease_default(&d["settings"]).1.name(),
+                    },
                     // Untrusted client text: bounded before it reaches the approval sheet.
                     "purpose": r["purpose"].as_str().map(|p| p.chars().take(120).collect::<String>()),
                 }),
@@ -593,16 +640,26 @@ fn request_inner(s: &VaultSession, r: Value, request_id: &str, digest: &str) -> 
                     i
                 };
                 let value = secret(target, &field)?.as_str().ok_or("DeniedField")?;
-                if let Some(seconds) = lease {
-                    let entry_id = i["id"].as_str().unwrap_or("").to_string();
+                if let Some((seconds, scope)) = lease {
+                    let (entry_id, lease_field) = match scope {
+                        LeaseScope::Field => {
+                            (i["id"].as_str().unwrap_or("").to_string(), field.clone())
+                        }
+                        LeaseScope::Entry => (
+                            i["id"].as_str().unwrap_or("").to_string(),
+                            LEASE_ANY.to_string(),
+                        ),
+                        LeaseScope::Client => (LEASE_ANY.to_string(), LEASE_ANY.to_string()),
+                    };
                     let cid = c["id"].as_str().unwrap_or("").to_string();
                     let mut st = state();
-                    st.leases
-                        .retain(|l| !(l.client == cid && l.entry == entry_id && l.field == field));
+                    st.leases.retain(|l| {
+                        !(l.client == cid && l.entry == entry_id && l.field == lease_field)
+                    });
                     st.leases.push(Lease {
                         client: cid,
                         entry: entry_id,
-                        field: field.clone(),
+                        field: lease_field,
                         reveal,
                         expires: (seconds > 0)
                             .then(|| Instant::now() + Duration::from_secs(seconds)),
@@ -858,22 +915,26 @@ fn control(s: &VaultSession, r: Value) -> Result<Value> {
             let allow = r["allow"] == true;
             if allow {
                 if let Some(seconds) = r["leaseSeconds"].as_u64() {
-                    let field = p.view["field"].as_str().unwrap_or("");
-                    // Grants only remember a field read; "until lock" is limited to low-impact fields.
-                    if p.view["kind"] != "secret"
-                        || seconds > LEASE_SECONDS
-                        || (seconds == 0 && !low_sensitivity(field))
-                    {
+                    // The owner picks duration and reach; leases still end on lock,
+                    // pause, revoke and any policy change.
+                    let scope = LeaseScope::parse(&r["leaseScope"]).ok_or("InvalidData")?;
+                    if p.view["kind"] != "secret" || !valid_lease_seconds(seconds) {
                         return Err("InvalidData".into());
                     }
-                    p.lease = Some(seconds);
+                    p.lease = Some((seconds, scope));
                 }
             }
             p.answer = Some(allow);
             Ok(json!({"ok":true}))
         }
         "configure" => {
-            Ai::cancel_pending();
+            // Changing only the default lease length widens nothing already granted.
+            let only_lease_default = r
+                .as_object()
+                .is_some_and(|o| o.keys().all(|k| k == "op" || k == "aiAccessLeaseDefault"));
+            if !only_lease_default {
+                Ai::cancel_pending();
+            }
             let mut patch = json!({});
             for k in [
                 "aiAccessEnabled",
@@ -884,9 +945,19 @@ fn control(s: &VaultSession, r: Value) -> Result<Value> {
                 "aiAccessNoteAutoWrite",
                 "aiAccessNoteWritableCategories",
                 "aiAccessNoteAssetText",
+                "aiAccessLeaseDefault",
             ] {
                 if let Some(v) = r.get(k) {
                     patch[k] = v.clone()
+                }
+            }
+            if let Some(v) = patch.get("aiAccessLeaseDefault") {
+                if !v["seconds"].as_u64().is_some_and(valid_lease_seconds)
+                    || LeaseScope::parse(&v["scope"]).is_none()
+                    || v.as_object()
+                        .is_none_or(|o| o.keys().any(|k| k != "seconds" && k != "scope"))
+                {
+                    return Err("InvalidData".into());
                 }
             }
             save(s, patch)?;
@@ -982,11 +1053,17 @@ fn control(s: &VaultSession, r: Value) -> Result<Value> {
         }
         "end_leases" => {
             let mut st = state();
+            let client = r["clientId"].as_str();
             match r["entryId"].as_str() {
                 Some(entry) => st.leases.retain(|l| {
-                    l.entry != entry || r["field"].as_str().is_some_and(|f| f != l.field)
+                    l.entry != entry
+                        || r["field"].as_str().is_some_and(|f| f != l.field)
+                        || client.is_some_and(|c| c != l.client)
                 }),
-                None => st.leases.clear(),
+                None => match client {
+                    Some(c) => st.leases.retain(|l| l.client != c),
+                    None => st.leases.clear(),
+                },
             }
             Ok(json!({"ok":true}))
         }

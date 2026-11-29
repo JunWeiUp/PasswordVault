@@ -941,3 +941,56 @@ test("auto-lock defaults off and worker restart restores the chosen policy witho
   assert.equal(idleInterval, 7200);
   assert.equal(state.readsLocked, true);
 });
+
+test("native host port is reused across consecutive requests and recovers after disconnect", async () => {
+  delete session.nativeReadsLocked;
+  stored.mode = "native";
+  nativeFailure = undefined;
+  operationFailure = undefined;
+  nativeStatus = { ok: true, unlocked: true, paired: true, syncReady: true };
+  let connects = 0;
+  let disconnectListeners = [];
+  chrome.runtime.connectNative = () => {
+    connects++;
+    const messageListeners = [];
+    disconnectListeners = [];
+    return {
+      onMessage: { addListener: (fn) => messageListeners.push(fn) },
+      onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
+      postMessage: (msg) => {
+        queueMicrotask(async () => {
+          try {
+            const reply = await chrome.runtime.sendNativeMessage("com.securepass.vault.native_v2", msg);
+            for (const fn of messageListeners) fn(reply);
+          } catch (error) {
+            chrome.runtime.lastError = { message: error.message };
+            for (const fn of disconnectListeners) fn();
+            delete chrome.runtime.lastError;
+          }
+        });
+      },
+      disconnect: () => {},
+    };
+  };
+  try {
+    await import("../dist/background.js?native-port-reuse");
+    assert.equal((await send({ action: "status" })).data.available, true);
+    const saved = await send({
+      action: "save-captured",
+      tabId: 7,
+      origin: "https://example.com",
+      username: "port-reuse@example.test",
+      password: "Synthetic-password!",
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.data.queued, false);
+    assert.equal(connects, 1, "consecutive native calls must share one host port");
+    // Simulate host disconnect and verify transparent reconnect + idle timer cleanup.
+    for (const fn of disconnectListeners) fn();
+    assert.equal((await send({ action: "status" })).data.available, true);
+    assert.equal(connects, 2, "must reconnect after host disconnect");
+    for (const fn of disconnectListeners) fn();
+  } finally {
+    delete chrome.runtime.connectNative;
+  }
+});

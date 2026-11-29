@@ -17,13 +17,14 @@ import { moveToCategoryMenu, rowMenu, Tile } from "./ItemList";
 import { c, layout, MONO, fs } from "./theme";
 import { formatCode, secondsLeft, useCode } from "./totp";
 import { askGeneratedPassword } from "./Tools";
-import { RichNoteEditor } from "./notes/RichNoteEditor";
+import { NoteFloatingToolbarHost, RichNoteEditor } from "./notes/RichNoteEditor";
 import { NotePreviewView } from "./notes/NotePreviewView";
 import { getUiPref, setUiPref } from "./api/extensions";
 import { AgentAutoSaveBanner, NoteLinksSection, NoteMarkdownPane, NotePropertiesPanel } from "./notes/NoteKnowledgePanels";
 import { NoteAssetsSection, NoteExternalEditBanner } from "./notes/NoteAssetsPanel";
 import { catLeaf } from "./notes/knowledge";
 import { openItemHistory } from "./history";
+import { openMergeAccountsSheet } from "./entries/MergeAccountsDialog";
 import { askExportNote } from "./notes/export";
 import { DeviceDetail, deviceTitle } from "./devices";
 import { AccountDetail } from "./entries/AccountDetail";
@@ -32,7 +33,22 @@ import { CustomFields } from "./entries/shared";
 import { IdentityDocument } from "./entries/IdentityDocument";
 import { isDocumentField } from "./entries/documents";
 import { openSettings } from "./Settings";
-import { noteLineNumbers, setNoteLineNumbers } from "./preferences";
+import {
+  NOTE_THEME_LABEL,
+  noteDrawerOpen,
+  noteLineNumbers,
+  noteTheme,
+  noteWidth,
+  setNoteDrawerOpen,
+  setNoteLineNumbers,
+  setNoteTheme,
+  setNoteWidth,
+  setSidebarCollapsed,
+  sidebarCollapsed,
+  type NoteTheme,
+} from "./preferences";
+import { NoteKnowledgeDrawer, type DrawerTab } from "./notes/NoteKnowledgeDrawer";
+import { countNoteStats, extractNoteHeadings, NOTE_THEME_DOT, notePalette } from "./notes/paperTheme";
 import { vaultInstance } from "./store";
 
 const noteModeOverride = signal<"edit" | "preview" | "md" | null>(null);
@@ -51,10 +67,10 @@ function setNoteMode(next: "edit" | "preview" | "md") {
   }
 }
 
-function Toolbar(props: { item: Item; extra?: JSX.Element }) {
+function Toolbar(props: { item: Item; extra?: JSX.Element; bg?: string; borderColor?: string }) {
   const item = () => props.item;
   return (
-    <View desktop={{ windowDrag: true }} style={{ height: layout.toolbar, flexDirection: "row", alignItems: "center", paddingLeft: 26, paddingRight: 18, gap: 10, borderBottomWidth: 1, borderBottomColor: c().line }}>
+    <View desktop={{ windowDrag: true }} style={{ height: layout.toolbar, flexDirection: "row", alignItems: "center", paddingLeft: 26, paddingRight: 18, gap: 10, borderBottomWidth: 1, borderBottomColor: props.borderColor ?? c().line, backgroundColor: props.bg }}>
       <Row gap={6} style={{ flex: 1, minWidth: 0 }}>
         <T size={12} color={c().muted}>{DEST_NAME[dest()]}</T>
         <If when={item().type === "secureNote" && item().category}>
@@ -84,7 +100,12 @@ function Toolbar(props: { item: Item; extra?: JSX.Element }) {
 
 function moreMenu(item: Item) {
   return [
-    ...(item.type === "password" ? [{ label: "生成新密码…", onSelect: () => askGeneratedPassword(item) }] : []),
+    ...(item.type === "password"
+      ? [
+          { label: "合并关联账号…", onSelect: () => openMergeAccountsSheet(item.id) },
+          { label: "生成新密码…", onSelect: () => askGeneratedPassword(item) },
+        ]
+      : []),
     ...(item.passwordHistory?.length ? [{ label: "密码历史…", onSelect: () => showPasswordHistory(item) }] : []),
     { label: "版本历史…", onSelect: () => openItemHistory(item) },
     { label: "复制条目链接", onSelect: () => copySecret(`passwordvault://item/${item.id}`, "条目链接") },
@@ -277,107 +298,445 @@ function WalletDetail(props: { item: Item }) {
 function NoteDetail(props: { item: Item }) {
   const item = () => props.item;
   const canEdit = () => noteMode() === "edit" && !item().isDeleted;
+  const pal = () => notePalette(noteTheme());
+  const stats = () => countNoteStats(item());
+  const headings = () => extractNoteHeadings(item());
+  const drawerTab = signal<DrawerTab>("outline");
+  const focusMode = signal(false);
+  const prevSidebarCollapsed = signal(false);
+  const minimapOpen = signal(false);
+  const activeHeadingIdx = signal(0);
   const wikilinkTargets = () =>
     items()
       .filter((n) => n.type === "secureNote" && !n.isDeleted && n.id !== item().id && n.title?.trim())
       .map((n) => n.title.trim());
-  const modeLabel = (m: "edit" | "preview" | "md") => (m === "edit" ? "编辑" : m === "preview" ? "预览" : "MD");
+
+  const toggleFocus = () => {
+    const next = !focusMode();
+    focusMode.set(next);
+    if (next) {
+      prevSidebarCollapsed.set(sidebarCollapsed());
+      setSidebarCollapsed(true);
+      setNoteDrawerOpen(false);
+      minimapOpen.set(false);
+    } else {
+      setSidebarCollapsed(prevSidebarCollapsed());
+    }
+  };
+
+  const openThemeMenu = () => {
+    const order: NoteTheme[] = ["vault", "bluetopaz", "graphite", "morz"];
+    const hints: Record<NoteTheme, string> = {
+      vault: "素笺（默认 · 融合主界面）",
+      bluetopaz: "蓝托帕石（柔和冰蓝）",
+      graphite: "石墨（极简冷灰）",
+      morz: "墨与纸（暖米纸 · 朱砂红）",
+    };
+    void Menu.popup(
+      order.map((t) => ({
+        label: `${noteTheme() === t ? "✓ " : "   "}${hints[t]}`,
+        onSelect: () => setNoteTheme(t),
+      })),
+    );
+  };
+
+  const toggleDrawer = (tab?: DrawerTab) => {
+    if (tab && noteDrawerOpen() && drawerTab() === tab) {
+      setNoteDrawerOpen(false);
+    } else {
+      if (tab) drawerTab.set(tab);
+      setNoteDrawerOpen(tab ? true : !noteDrawerOpen());
+    }
+  };
+
+  const modeLabel = (m: "edit" | "md" | "preview") => (m === "edit" ? "编辑" : m === "md" ? "源码" : "阅读");
+
   const extra = (
     <If when={!item().isDeleted}>
       <Row gap={6}>
         <Btn testID="note-history-btn" label="历史" icon="history" onPress={() => openItemHistory(item())} />
-        <View style={{ flexDirection: "row", backgroundColor: c().field, borderRadius: 7, padding: 2 }}>
-          {(["edit", "preview", "md"] as const).map((m) => (
-            <View role="button" testID={`note-mode-${m}`} accessibilityState={{ selected: noteMode() === m }} onPress={() => setNoteMode(m)}
-              style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 5, backgroundColor: noteMode() === m ? c().surface : "transparent", cursor: "pointer" }}>
-              <T size={12} weight={noteMode() === m ? "600" : "400"} color={noteMode() === m ? c().blue : c().muted}>{modeLabel(m)}</T>
-            </View>
-          ))}
+        <View
+          role="button"
+          testID="note-drawer-toggle"
+          accessibilityLabel={noteDrawerOpen() ? "收起知识面板" : "展开知识面板"}
+          accessibilityState={{ selected: noteDrawerOpen() }}
+          onPress={() => toggleDrawer()}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            height: 28,
+            paddingHorizontal: 9,
+            borderRadius: 7,
+            borderWidth: 1,
+            borderColor: noteDrawerOpen() ? pal().accentLine : pal().line,
+            backgroundColor: noteDrawerOpen() ? pal().accentSoft : pal().surface,
+            cursor: "pointer",
+          }}
+        >
+          <Icon name="sidebar" size={13} tint={noteDrawerOpen() ? pal().accent : pal().muted} />
+          <T size={12} weight={noteDrawerOpen() ? "600" : "400"} color={noteDrawerOpen() ? pal().accent : pal().ink2}>
+            知识面板
+          </T>
         </View>
       </Row>
     </If>
   );
+
   return (
-    <>
-      <Toolbar item={item()} extra={extra} />
-      <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 40, paddingTop: 24, paddingBottom: 40 }}>
-        <View style={{ maxWidth: 780 }}>
-          <SaveFailure />
-          <If when={item().isDeleted}>
-            <Banner tone="info" title="已移到回收站" actions={<Btn label="恢复" onPress={() => void restore(item())} />}>
-              恢复后回到原分类{item().category ? `「${item().category}」` : ""}。
-            </Banner>
-          </If>
-          <If when={canEdit() || (noteMode() === "md" && !item().isDeleted)} else={<T size={28} weight="700" selectable style={{ marginBottom: 12 }}>{item().title || "未命名笔记"}</T>}>
-            <Input value={item().title} accessibilityLabel="标题" placeholder="标题" onChange={({ value }) => edit(item().id, (d) => (d.title = value))}
-              style={{ fontSize: fs(28), fontWeight: "700", color: c().ink, backgroundColor: "transparent", borderWidth: 0, paddingVertical: 4, marginBottom: 10 }} />
-          </If>
-          <NotePropertiesPanel item={item()} editable={canEdit() || (noteMode() === "md" && !item().isDeleted)} />
-          <If when={!!meshConflicts()[item().id]}>
-            <Banner
-              tone="warn"
-              title={`检测到并行编辑分支（${meshConflicts()[item().id]?.section || "正文段落"}）`}
-              actions={
-                <Row gap={6}>
-                  <Btn label="打开分屏解决" kind="primary" onPress={() => openConflictResolver(item().id)} />
-                  <Btn label="版本历史" icon="history" onPress={() => openItemHistory(item())} />
-                </Row>
-              }
+    <View testID="note-morz-stage" style={{ flex: 1, backgroundColor: pal().bg }}>
+      <Toolbar item={item()} extra={extra} bg={pal().bg} borderColor={pal().line2} />
+      <View style={{ flex: 1, flexDirection: "row", minHeight: 0 }}>
+        <View style={{ flex: 1, position: "relative", minWidth: 0 }}>
+          <Scroll
+            style={{ flex: 1, backgroundColor: pal().bg }}
+            contentStyle={{
+              paddingHorizontal: 48,
+              paddingTop: 28,
+              paddingBottom: 112,
+              alignItems: "center",
+            }}
+          >
+            <View style={{ width: "100%", maxWidth: noteWidth() === "wide" ? 940 : 720 }}>
+              <SaveFailure />
+              <If when={item().isDeleted}>
+                <Banner tone="info" title="已移到回收站" actions={<Btn label="恢复" onPress={() => void restore(item())} />}>
+                  恢复后回到原分类{item().category ? `「${item().category}」` : ""}。
+                </Banner>
+              </If>
+              <If
+                when={canEdit() || (noteMode() === "md" && !item().isDeleted)}
+                else={
+                  <T size={28} weight="700" color={pal().ink} selectable style={{ fontFamily: "Songti SC", marginBottom: 12 }}>
+                    {item().title || "未命名笔记"}
+                  </T>
+                }
+              >
+                <Input
+                  value={item().title}
+                  accessibilityLabel="标题"
+                  placeholder="标题"
+                  onChange={({ value }) => edit(item().id, (d) => (d.title = value))}
+                  style={{
+                    fontFamily: "Songti SC",
+                    fontSize: fs(28),
+                    fontWeight: "700",
+                    color: pal().ink,
+                    backgroundColor: "transparent",
+                    borderWidth: 0,
+                    paddingVertical: 4,
+                    marginBottom: 10,
+                  }}
+                />
+              </If>
+              <If when={!focusMode()}>
+                <NotePropertiesPanel
+                  item={item()}
+                  editable={canEdit() || (noteMode() === "md" && !item().isDeleted)}
+                  paper={pal()}
+                  defaultCollapsed
+                />
+              </If>
+              <If when={!!meshConflicts()[item().id]}>
+                <Banner
+                  tone="warn"
+                  title={`检测到并行编辑分支（${meshConflicts()[item().id]?.section || "正文段落"}）`}
+                  actions={
+                    <Row gap={6}>
+                      <Btn label="打开分屏解决" kind="primary" onPress={() => openConflictResolver(item().id)} />
+                      <Btn label="版本历史" icon="history" onPress={() => openItemHistory(item())} />
+                    </Row>
+                  }
+                >
+                  {meshConflicts()[item().id]?.assetGuard || "两端附件引用已取并集保护（0 项丢失）"} · 未选用分支保留 {meshConflicts()[item().id]?.retentionDays || 30} 天。
+                </Banner>
+              </If>
+              <NoteExternalEditBanner item={item()} />
+              <AgentAutoSaveBanner item={item()} onOpenHistory={() => openItemHistory(item())} />
+              <View style={{ height: 1, backgroundColor: pal().line2, marginTop: 2, marginBottom: 18 }} />
+              <If
+                when={!item().noteSummary}
+                else={
+                  <View testID="note-l1-preview" style={{ gap: 10, paddingVertical: 6 }}>
+                    <Row gap={8}>
+                      <T size={11.5} color={pal().accent}>L1 摘要已就绪 · 正在按需解密完整富文本…</T>
+                    </Row>
+                    <T size={14} color={pal().ink2} selectable style={{ lineHeight: 24 }}>
+                      {String(item().note ?? "").trim() || "（正在加载正文…）"}
+                    </T>
+                  </View>
+                }
+              >
+                <If
+                  when={noteMode() === "md"}
+                  else={
+                    <If
+                      when={noteMode() === "preview" || item().isDeleted}
+                      else={
+                        <RichNoteEditor
+                          item={item() as any}
+                          editable={canEdit()}
+                          vault={vaultInstance}
+                          wikilinkTargets={wikilinkTargets()}
+                          paper={pal()}
+                          floatingToolbar
+                          onMilestone={() => askSaveMilestone(item())}
+                          onOpenHistory={() => openItemHistory(item())}
+                          onChange={(patch, owner) => edit(owner ?? item().id, (d) => Object.assign(d, patch))}
+                        />
+                      }
+                    >
+                      <NotePreviewView item={item()} paper={pal()} />
+                    </If>
+                  }
+                >
+                  <NoteMarkdownPane item={item()} editable={!item().isDeleted} paper={pal()} />
+                </If>
+              </If>
+              <If when={!focusMode()}>
+                <NoteAssetsSection item={item()} editable={!item().isDeleted} />
+                <If when={!noteDrawerOpen()}>
+                  <NoteLinksSection item={item()} />
+                </If>
+              </If>
+            </View>
+          </Scroll>
+
+          {/* 右侧悬浮迷你大纲条 (Morz Minimap Ticks) */}
+          <If when={noteMode() !== "md" && headings().length > 0}>
+            <View
+              testID="note-minimap"
+              style={{
+                position: "absolute",
+                right: 12,
+                top: 140,
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: 8,
+                pointerEvents: "none",
+              }}
             >
-              {meshConflicts()[item().id]?.assetGuard || "两端附件引用已取并集保护（0 项丢失）"} · 未选用分支保留 {meshConflicts()[item().id]?.retentionDays || 30} 天。
-            </Banner>
+              <If when={minimapOpen()}>
+                <View
+                  testID="note-minimap-popover"
+                  style={{
+                    width: 196,
+                    padding: 8,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: pal().line,
+                    backgroundColor: pal().pillBg,
+                    boxShadow: "0 8px 24px rgba(27,42,68,0.14)",
+                    gap: 2,
+                    pointerEvents: "auto",
+                  }}
+                >
+                  <Row style={{ justifyContent: "space-between", paddingHorizontal: 6, paddingBottom: 4 }}>
+                    <T size={11} weight="600" color={pal().muted}>大纲 · {headings().length} 节</T>
+                    <View role="button" onPress={() => { minimapOpen.set(false); toggleDrawer("outline"); }} style={{ cursor: "pointer" }}>
+                      <T size={10.5} color={pal().accent}>固定</T>
+                    </View>
+                  </Row>
+                  {headings().slice(0, 10).map((h, i) => (
+                    <View
+                      role="button"
+                      onPress={() => { activeHeadingIdx.set(i); minimapOpen.set(false); }}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 6,
+                        paddingVertical: 4,
+                        paddingHorizontal: 6,
+                        paddingLeft: h.level >= 3 ? 16 : 6,
+                        borderRadius: 6,
+                        backgroundColor: activeHeadingIdx() === i ? pal().accentSoft : "transparent",
+                        cursor: "pointer",
+                      }}
+                      hoverStyle={{ backgroundColor: pal().accentSoft }}
+                    >
+                      <T size={11} color={pal().accent}>{h.level <= 2 ? "§" : "·"}</T>
+                      <T size={11.5} weight={activeHeadingIdx() === i ? "600" : "400"} color={activeHeadingIdx() === i ? pal().accent : pal().ink2} lines={1} style={{ flex: 1 }}>
+                        {h.text}
+                      </T>
+                    </View>
+                  ))}
+                </View>
+              </If>
+              <View
+                role="button"
+                testID="note-minimap-trigger"
+                accessibilityLabel="文档迷你大纲"
+                onPress={() => minimapOpen.update((v) => !v)}
+                style={{
+                  alignItems: "flex-end",
+                  gap: 6,
+                  paddingHorizontal: 4,
+                  paddingVertical: 8,
+                  cursor: "pointer",
+                  pointerEvents: "auto",
+                }}
+              >
+                {headings().slice(0, 12).map((h, i) => (
+                  <View
+                    style={{
+                      width: activeHeadingIdx() === i ? 18 : h.level >= 3 ? 9 : 14,
+                      height: 2,
+                      borderRadius: 2,
+                      backgroundColor: activeHeadingIdx() === i ? pal().accent : pal().faint,
+                      opacity: activeHeadingIdx() === i ? 1 : 0.55,
+                    }}
+                  />
+                ))}
+              </View>
+            </View>
           </If>
-          <NoteExternalEditBanner item={item()} />
-          <AgentAutoSaveBanner item={item()} onOpenHistory={() => openItemHistory(item())} />
-          <If
-            when={!item().noteSummary}
-            else={
-              <View testID="note-l1-preview" style={{ gap: 10, paddingVertical: 6 }}>
-                <Row gap={8}>
-                  <T size={11.5} color={c().blue}>L1 摘要已就绪 · 正在按需解密完整富文本…</T>
-                </Row>
-                <T size={14} color={c().ink2} selectable style={{ lineHeight: 24 }}>
-                  {String(item().note ?? "").trim() || "（正在加载正文…）"}
+
+          {/* 真正悬浮在纸张底部的圆角胶囊格式工具栏 */}
+          <If when={canEdit()}>
+            <NoteFloatingToolbarHost />
+          </If>
+        </View>
+
+        <If when={noteDrawerOpen() && !item().isDeleted && !focusMode()}>
+          <NoteKnowledgeDrawer
+            item={item()}
+            palette={pal()}
+            tab={drawerTab()}
+            onTabChange={(t) => drawerTab.set(t)}
+            onOpenHistory={() => openItemHistory(item())}
+          />
+        </If>
+      </View>
+
+      <View
+        testID="note-status-footer"
+        style={{
+          flexShrink: 0,
+          height: 32,
+          paddingHorizontal: 14,
+          borderTopWidth: 1,
+          borderTopColor: pal().line2,
+          backgroundColor: pal().bg,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+        }}
+      >
+        <Row gap={4}>
+          <If when={!item().isDeleted}>
+            {(["edit", "md", "preview"] as const).map((m) => (
+              <View
+                role="button"
+                testID={`note-mode-${m}`}
+                accessibilityState={{ selected: noteMode() === m }}
+                onPress={() => setNoteMode(m)}
+                style={{
+                  paddingHorizontal: 7,
+                  paddingVertical: 3,
+                  borderRadius: 5,
+                  backgroundColor: noteMode() === m ? pal().accentSoft : "transparent",
+                  cursor: "pointer",
+                }}
+              >
+                <T size={11.5} weight={noteMode() === m ? "600" : "400"} color={noteMode() === m ? pal().accent : pal().muted}>
+                  {modeLabel(m)}
                 </T>
               </View>
-            }
-          >
-            <If when={noteMode() === "md"} else={
-              <If when={noteMode() === "preview" || item().isDeleted} else={
-                <RichNoteEditor
-                  item={item() as any}
-                  editable={canEdit()}
-                  vault={vaultInstance}
-                  wikilinkTargets={wikilinkTargets()}
-                  onMilestone={() => askSaveMilestone(item())}
-                  onOpenHistory={() => openItemHistory(item())}
-                  onChange={(patch, owner) => edit(owner ?? item().id, (d) => Object.assign(d, patch))}
-                />
-              }>
-                <NotePreviewView item={item()} />
-              </If>
-            }>
-              <NoteMarkdownPane item={item()} editable={!item().isDeleted} />
-            </If>
+            ))}
+            <T size={11} color={pal().line}>|</T>
+            <View
+              role="button"
+              testID="note-focus-toggle"
+              accessibilityLabel="专注模式"
+              accessibilityState={{ selected: focusMode() }}
+              onPress={toggleFocus}
+              style={{
+                paddingHorizontal: 7,
+                paddingVertical: 3,
+                borderRadius: 5,
+                backgroundColor: focusMode() ? pal().accentSoft : "transparent",
+                cursor: "pointer",
+              }}
+              hoverStyle={{ backgroundColor: pal().accentSoft }}
+            >
+              <T size={11.5} weight={focusMode() ? "600" : "400"} color={focusMode() ? pal().accent : pal().muted}>
+                {focusMode() ? "专注 · 开" : "专注"}
+              </T>
+            </View>
+            <View
+              role="button"
+              testID="note-theme-picker"
+              accessibilityLabel="切换纸张写作主题"
+              onPress={openThemeMenu}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingHorizontal: 7,
+                paddingVertical: 3,
+                borderRadius: 5,
+                cursor: "pointer",
+              }}
+              hoverStyle={{ backgroundColor: pal().accentSoft }}
+            >
+              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: NOTE_THEME_DOT[noteTheme()] }} />
+              <T size={11.5} color={pal().muted}>{NOTE_THEME_LABEL[noteTheme()]}</T>
+            </View>
+            <View
+              role="button"
+              testID="note-width-toggle"
+              accessibilityLabel="切换纸张行宽"
+              onPress={() => setNoteWidth(noteWidth() === "wide" ? "std" : "wide")}
+              style={{
+                paddingHorizontal: 7,
+                paddingVertical: 3,
+                borderRadius: 5,
+                cursor: "pointer",
+              }}
+              hoverStyle={{ backgroundColor: pal().accentSoft }}
+            >
+              <T size={11.5} color={pal().muted}>{noteWidth() === "wide" ? "宽幅" : "标准"}</T>
+            </View>
+            <T size={11} color={pal().line}>|</T>
           </If>
-          <NoteAssetsSection item={item()} editable={!item().isDeleted} />
-          <NoteLinksSection item={item()} />
-        </View>
-      </Scroll>
-      <View testID="note-status-footer" style={{ flexShrink: 0, paddingHorizontal: 40, paddingVertical: 10, borderTopWidth: 1, borderTopColor: c().line, backgroundColor: c().surface }}>
-        <Row style={{ maxWidth: 780, justifyContent: "space-between" }}>
-          <T size={11} color={c().faint}>{String(item().note ?? "").length} 字 · 独立分表加密（note_bodies + blobs/ 分块）</T>
-          <Row gap={10}>
-            <If when={!item().isDeleted}>
-              <SmallAction icon="history" label="版本历史" onPress={() => openItemHistory(item())} />
-            </If>
-            <T size={11} color={c().faint}>
-              {canEdit() ? shortcutLabel("自动加密保存 · ⌘Z 撤销") : noteMode() === "md" ? "规范 Markdown 源码" : "预览为只读"}
-            </T>
+          <Row gap={5} style={{ paddingHorizontal: 4 }}>
+            <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: pal().tipInk }} />
+            <T size={11} color={pal().muted}>{canEdit() ? "已加密" : noteMode() === "md" ? "Markdown 源码" : "只读阅读"}</T>
           </Row>
         </Row>
+
+        <Row gap={8}>
+          <T size={11} color={pal().faint}>{`${stats().words} 字`}</T>
+          <If when={stats().todoTotal > 0}>
+            <T size={11} color={pal().faint}>{`☑ ${stats().todoDone}/${stats().todoTotal}`}</T>
+          </If>
+          <If when={!item().isDeleted}>
+            <View
+              role="button"
+              onPress={() => openItemHistory(item())}
+              style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, cursor: "pointer" }}
+              hoverStyle={{ backgroundColor: pal().accentSoft }}
+            >
+              <T size={11} color={pal().muted}>版本历史</T>
+            </View>
+            <View
+              role="button"
+              onPress={() => toggleDrawer("links")}
+              style={{
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 5,
+                backgroundColor: noteDrawerOpen() ? pal().accentSoft : "transparent",
+                cursor: "pointer",
+              }}
+              hoverStyle={{ backgroundColor: pal().accentSoft }}
+            >
+              <T size={11} color={noteDrawerOpen() ? pal().accent : pal().muted}>大纲 · 双链</T>
+            </View>
+          </If>
+        </Row>
       </View>
-    </>
+    </View>
   );
 }
 

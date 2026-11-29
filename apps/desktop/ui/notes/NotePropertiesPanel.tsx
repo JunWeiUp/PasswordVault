@@ -10,6 +10,7 @@ import { moveToCategoryMenu } from "../ItemList";
 import { edit, go, type Item } from "../store";
 import { c, fs, MONO } from "../theme";
 import { catLeaf, isAiActor, isAiWritableCategory, type NoteProperty } from "./knowledge";
+import { notePalette, type NotePaperPalette } from "./paperTheme";
 
 function shortTime(iso?: string) {
   if (!iso) return "";
@@ -25,10 +26,11 @@ function shortTime(iso?: string) {
 const hasCustomProps = (item: Item) =>
   Array.isArray(item.noteProperties) && item.noteProperties.length > 0;
 
-export function NotePropertiesPanel(props: { item: Item; editable: boolean }) {
+export function NotePropertiesPanel(props: { item: Item; editable: boolean; paper?: NotePaperPalette; defaultCollapsed?: boolean }) {
   const item = () => props.item;
-  // Auto-collapse when a note has no custom properties so the note body starts near the top.
-  const open = signal(hasCustomProps(props.item));
+  const pal = () => props.paper ?? notePalette("vault");
+  const initialOpen = (it: Item) => (props.defaultCollapsed ? false : hasCustomProps(it));
+  const open = signal(initialOpen(props.item));
   const adding = signal(false);
   const newKey = signal("");
   const newVal = signal("");
@@ -40,7 +42,7 @@ export function NotePropertiesPanel(props: { item: Item; editable: boolean }) {
     const cur = item();
     if (cur.id !== lastId) {
       lastId = cur.id;
-      open.set(hasCustomProps(cur));
+      open.set(initialOpen(cur));
       slugDraft.set(cur.slug ?? "");
       adding.set(false);
       newKey.set("");
@@ -52,7 +54,7 @@ export function NotePropertiesPanel(props: { item: Item; editable: boolean }) {
 
   const propsList = (): NoteProperty[] =>
     Array.isArray(item().noteProperties) ? item().noteProperties : [];
-  const tagsCount = () => (Array.isArray(item().tags) ? item().tags.length : 0);
+  const tagsList = (): string[] => (Array.isArray(item().tags) ? item().tags.filter(Boolean) : []);
   const writable = () => desktopCapabilities.ai && isAiWritableCategory(item().category, aiSettings());
 
   const commitSlug = (raw: string) => {
@@ -106,10 +108,10 @@ export function NotePropertiesPanel(props: { item: Item; editable: boolean }) {
       testID="note-properties-panel"
       style={{
         borderWidth: 1,
-        borderColor: c().line,
-        borderRadius: 10,
-        backgroundColor: c().soft2,
-        marginBottom: 12,
+        borderColor: pal().line,
+        borderRadius: 9,
+        backgroundColor: pal().panel,
+        marginBottom: 14,
         overflow: "hidden",
       }}
     >
@@ -121,37 +123,48 @@ export function NotePropertiesPanel(props: { item: Item; editable: boolean }) {
         style={{
           flexDirection: "row",
           alignItems: "center",
-          gap: 8,
-          paddingHorizontal: 12,
-          paddingVertical: 7,
+          gap: 7,
+          paddingHorizontal: 11,
+          paddingVertical: 6,
           cursor: "pointer",
         }}
-        hoverStyle={{ backgroundColor: c().soft }}
+        hoverStyle={{ backgroundColor: pal().accentSoft }}
       >
-        <Icon name={open() ? "chevd" : "chev"} size={12} tint={c().faint} />
-        <T size={11.5} weight="600" color={c().ink2}>属性与路由</T>
+        <Icon name={open() ? "chevd" : "chev"} size={11} tint={pal().faint} />
+        <T size={11.5} weight="600" color={pal().ink2}>属性</T>
         <If when={!open() && item().category}>
-          <T size={11} color={c().muted}>{catLeaf(item().category)}</T>
+          <T size={11} color={pal().muted}>{catLeaf(item().category)}</T>
         </If>
         <If when={item().slug}>
-          <T mono size={11} color={c().muted}>/{item().slug}</T>
+          <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: pal().surface, borderWidth: 1, borderColor: pal().line }}>
+            <T mono size={10.5} color={pal().ink2}>{item().slug}</T>
+          </View>
         </If>
-        <If when={!open() && tagsCount() > 0}>
-          <T size={11} color={c().faint}>{tagsCount()} 标签</T>
+        <If when={desktopCapabilities.ai}>
+          <View style={{ paddingHorizontal: 7, paddingVertical: 1, borderRadius: 99, backgroundColor: writable() ? pal().accentSoft : pal().codeBg }}>
+            <T size={10.5} weight="500" color={writable() ? pal().accent : pal().muted}>
+              {writable() ? "✦ AI 可写" : "仅手动编辑"}
+            </T>
+          </View>
         </If>
-        <If when={propsList().length > 0}>
-          <T size={11} color={c().faint}>{propsList().length} 项属性</T>
+        <If when={!open() && tagsList().length > 0}>
+          {tagsList().slice(0, 3).map((tag) => (
+            <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 99, backgroundColor: pal().accentSoft }}>
+              <T size={10.5} color={pal().accent}>#{tag}</T>
+            </View>
+          ))}
+          <If when={tagsList().length > 3}>
+            <T size={10.5} color={pal().faint}>+{tagsList().length - 3}</T>
+          </If>
         </If>
         <View style={{ flex: 1 }} />
-        <If when={desktopCapabilities.ai}>
-          <Pill tone={writable() ? "info" : "neutral"}>
-            {writable() ? "AI 自动保存" : "仅手动编辑"}
-          </Pill>
+        <If when={propsList().length > 0}>
+          <T size={11} color={pal().faint}>{propsList().length} 项属性</T>
         </If>
       </View>
 
       <If when={open()}>
-        <View style={{ borderTopWidth: 1, borderTopColor: c().line2, paddingHorizontal: 12, paddingVertical: 10, gap: 8 }}>
+        <View style={{ borderTopWidth: 1, borderTopColor: pal().line2, backgroundColor: pal().surface, paddingHorizontal: 12, paddingVertical: 10, gap: 8 }}>
           {/* Directory + Slug row */}
           <Row gap={12} wrap>
             <Row gap={6} style={{ flex: 1, minWidth: 210 }}>

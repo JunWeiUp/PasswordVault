@@ -20,6 +20,20 @@ export const listDensity = signal<ListDensity>("standard");
 export const quickCloseAfterCopy = signal(true);
 /** Show line numbers in the note rich editor and Markdown source pane (default on). */
 export const noteLineNumbers = signal(true);
+/** Note paper visual theme: defaults to "vault" (aligned with main cold-gray/blue UI). */
+export type NoteTheme = "vault" | "bluetopaz" | "graphite" | "morz";
+export const NOTE_THEME_LABEL: Record<NoteTheme, string> = {
+  vault: "素笺",
+  bluetopaz: "蓝托帕石",
+  graphite: "石墨",
+  morz: "墨与纸",
+};
+export const noteTheme = signal<NoteTheme>("vault");
+/** Note paper column width: standard 720px or wide 940px. */
+export type NoteWidth = "std" | "wide";
+export const noteWidth = signal<NoteWidth>("std");
+/** Right-hand note knowledge drawer (outline / links / info). */
+export const noteDrawerOpen = signal(false);
 /** Collapse the left navigation sidebar to maximize list/detail space (⌃⌘S). */
 export const sidebarCollapsed = signal(false);
 /** Vertical padding of an item list row for a density. */
@@ -46,6 +60,20 @@ export function setNoteLineNumbers(on: boolean) {
   noteLineNumbers.set(on);
   void Storage.setItem("noteLineNumbers", on ? "1" : "0");
 }
+export function setNoteTheme(value: NoteTheme) {
+  if (!(value in NOTE_THEME_LABEL)) return;
+  noteTheme.set(value);
+  void Storage.setItem("noteTheme", value);
+}
+export function setNoteWidth(value: NoteWidth) {
+  if (value !== "std" && value !== "wide") return;
+  noteWidth.set(value);
+  void Storage.setItem("noteWidth", value);
+}
+export function setNoteDrawerOpen(on: boolean) {
+  noteDrawerOpen.set(on);
+  void Storage.setItem("noteDrawerOpen", on ? "1" : "0");
+}
 
 export function setClipboardSeconds(value: number) {
   if (!CLIPBOARD_CHOICES.some(([v]) => v === value)) return;
@@ -68,9 +96,10 @@ export function setHideFromCapture(on: boolean) {
 }
 
 export async function loadPreferences() {
-  const [seconds, sort, tray, capture, density, quickClose, lineNumbers, collapsed] = await Promise.all([
+  const [seconds, sort, tray, capture, density, quickClose, lineNumbers, collapsed, savedNoteTheme, savedNoteWidth, savedNoteDrawer] = await Promise.all([
     Storage.getItem("clipboardSeconds"), Storage.getItem("sortMode"), Storage.getItem("trayIcon"), Storage.getItem("hideFromCapture"),
     Storage.getItem("listDensity"), Storage.getItem("quickCloseAfterCopy"), Storage.getItem("noteLineNumbers"), Storage.getItem("sidebarCollapsed"),
+    Storage.getItem("noteTheme"), Storage.getItem("noteWidth"), Storage.getItem("noteDrawerOpen"),
   ]);
   const n = Number(seconds);
   if (seconds !== null && CLIPBOARD_CHOICES.some(([v]) => v === n)) clipboardSeconds.set(n);
@@ -81,4 +110,7 @@ export async function loadPreferences() {
   quickCloseAfterCopy.set(quickClose !== "0");
   noteLineNumbers.set(lineNumbers !== "0");
   sidebarCollapsed.set(collapsed === "1");
+  if (savedNoteTheme && savedNoteTheme in NOTE_THEME_LABEL) noteTheme.set(savedNoteTheme as NoteTheme);
+  if (savedNoteWidth === "std" || savedNoteWidth === "wide") noteWidth.set(savedNoteWidth);
+  noteDrawerOpen.set(savedNoteDrawer === "1");
 }

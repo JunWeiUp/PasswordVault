@@ -9,6 +9,23 @@ import {
   toggleFavorite, togglePin, TYPE_NAME, visible, type Item, type ItemType,
 } from "./store";
 import { askDeleteForever, askEmptyTrash, askTrash } from "./sheets";
+import { openMergeAccountsSheet } from "./entries/MergeAccountsDialog";
+
+const multiSelectedIds = signal<string[]>([]);
+function toggleMultiSelect(id: string) {
+  const cur = multiSelectedIds();
+  if (cur.includes(id)) {
+    multiSelectedIds.set(cur.filter((x) => x !== id));
+  } else {
+    const next = [...cur];
+    const currentSel = selected();
+    if (!next.length && currentSel && currentSel.type === "password" && !currentSel.isDeleted && currentSel.id !== id) {
+      next.push(currentSel.id);
+    }
+    if (!next.includes(id)) next.push(id);
+    multiSelectedIds.set(next);
+  }
+}
 import { c, layout, MONO, fs } from "./theme";
 import { secondsLeft, TotpText } from "./totp";
 import { deviceSubtitle, deviceTitle, importDeviceDocuments, newDevice } from "./devices";
@@ -90,6 +107,12 @@ export function rowMenu(item: Item): MenuItem[] {
       ? ([
           { label: "复制用户名", shortcut: "mod+c", onSelect: () => copySecret(item.username, "用户名") },
           { label: "复制密码", shortcut: "mod+shift+c", onSelect: () => copySecret(item.password, "密码") },
+          { type: "separator" },
+          { label: "合并到其他账号…", onSelect: () => openMergeAccountsSheet(item.id) },
+          {
+            label: multiSelectedIds().includes(item.id) ? "移出多选" : "多选以合并…",
+            onSelect: () => toggleMultiSelect(item.id),
+          },
         ] as MenuItem[])
       : []),
     ...(item.type === "secureNote" ? ([{ label: "移动到分类", submenu: moveToCategoryMenu(item) }] as MenuItem[]) : []),
@@ -104,6 +127,8 @@ export function rowMenu(item: Item): MenuItem[] {
 function ItemRow(props: { item: Item; active?: boolean }) {
   const item = () => props.item;
   const on = () => selected()?.id === item().id;
+  const multiActive = () => dest() === "accounts" && multiSelectedIds().length > 0 && item().type === "password" && !item().isDeleted;
+  const multiOn = () => multiActive() && multiSelectedIds().includes(item().id);
   const flagged = () => !!audit()[item().id];
   const hasConflict = () => !!meshConflicts()[item().id];
   const liveTick = () => props.active !== false;
@@ -112,16 +137,35 @@ function ItemRow(props: { item: Item; active?: boolean }) {
       role="button"
       testID={`row-${item().id}`}
       accessibilityLabel={itemTitle(item())}
-      accessibilityState={{ selected: on() }}
-      onPress={() => select(item().id)}
+      accessibilityState={{ selected: on() || multiOn() }}
+      onPress={() => (multiActive() ? toggleMultiSelect(item().id) : select(item().id))}
       onContextMenu={(e) => void Menu.popup(rowMenu(item()), e.pagePosition)}
       style={{
         flexDirection: "row", gap: 11, paddingHorizontal: 10, paddingVertical: rowPadding(listDensity()), borderRadius: 9, borderWidth: 1, marginVertical: 1,
-        borderColor: on() ? c().blueLine : "transparent", backgroundColor: on() ? c().blueSoft : "transparent",
+        borderColor: on() || multiOn() ? c().blueLine : "transparent", backgroundColor: on() || multiOn() ? c().blueSoft : "transparent",
         alignItems: item().type === "secureNote" ? "flex-start" : "center", cursor: "pointer",
       }}
-      hoverStyle={on() ? undefined : { backgroundColor: c().soft }}
+      hoverStyle={on() || multiOn() ? undefined : { backgroundColor: c().soft }}
     >
+      <If when={multiActive()}>
+        <View
+          style={{
+            width: 16,
+            height: 16,
+            borderRadius: 4,
+            borderWidth: 1.5,
+            borderColor: multiOn() ? c().blue : c().line,
+            backgroundColor: multiOn() ? c().blue : c().surface,
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          <If when={multiOn()}>
+            <Icon name="check" size={11} tint="#ffffff" />
+          </If>
+        </View>
+      </If>
       <If when={item().type !== "secureNote"}><Tile item={item()} /></If>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
@@ -252,6 +296,7 @@ export function ItemList() {
     // Reset viewability mask when switching lists so initial rows tick immediately.
     dest(); noteCategory(); chip(); query();
     viewableIds.set(new Set());
+    if (dest() !== "accounts" && multiSelectedIds().length) multiSelectedIds.set([]);
   });
   let header: { x: number; y: number } | undefined;
   return (
@@ -296,6 +341,37 @@ export function ItemList() {
           <View testID="offline-local-first-strip" style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7, backgroundColor: c().soft2, borderWidth: 1, borderColor: c().line2 }}>
             <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c().orange }} />
             <T size={11} color={c().muted} lines={1} style={{ flex: 1 }}>离线可用 · 本地完整读写，联网后自动双向同步</T>
+          </View>
+        </If>
+        <If when={dest() === "accounts" && multiSelectedIds().length > 0}>
+          <View
+            testID="account-batch-merge-bar"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              marginTop: 8,
+              paddingHorizontal: 9,
+              paddingVertical: 6,
+              borderRadius: 8,
+              backgroundColor: c().blueSoft,
+              borderWidth: 1,
+              borderColor: c().blueLine,
+            }}
+          >
+            <T size={11.5} weight="600" style={{ flex: 1 }}>已选 {multiSelectedIds().length} 个账号</T>
+            <Btn
+              testID="batch-merge-btn"
+              kind="primary"
+              icon="merge"
+              label="合并为 1 个…"
+              disabled={multiSelectedIds().length < 2}
+              onPress={() => {
+                const ids = multiSelectedIds();
+                openMergeAccountsSheet(ids[0], ids.slice(1), () => multiSelectedIds.set([]));
+              }}
+            />
+            <Btn kind="ghost" label="取消" onPress={() => multiSelectedIds.set([])} />
           </View>
         </If>
       </View>

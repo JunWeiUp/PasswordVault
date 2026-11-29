@@ -1,5 +1,5 @@
 import { shortcutLabel } from "../shortcut-label";
-import { openUrl, View } from "nsh";
+import { openUrl, signal, View } from "nsh";
 import { Menu } from "nsh/desktop";
 import {
   Banner,
@@ -8,6 +8,7 @@ import {
   Field,
   Group,
   IconBtn,
+  Pill,
   Row,
   SectionHead,
   Strength,
@@ -16,20 +17,27 @@ import {
   T,
   TextBox,
 } from "../kit";
-import { audit, edit, generatePassword, toast, errorText } from "../store";
-import { hostOf, normalizeAccountIDs, newID, siteEntries, websites } from "./model";
+import { audit, edit, generatePassword, items, toast, errorText } from "../store";
+import { hostOf, isWildcardSite, normalizeAccountIDs, newID, openableSiteUrl, siteEntries, websites } from "./model";
+import { relatedAccountsFor } from "./merge";
+import { openMergeAccountsSheet } from "./MergeAccountsDialog";
 import { AccountCodeRow, codeFor, copyAccountCode } from "./linkedCode";
 import { formatCode, useCode } from "../totp";
 import { c } from "../theme";
 import { askAddCode, CodeSettings } from "./CodeDetail";
 import { EntryHero, EntryMeta, PasswordHistory, Passkeys, CustomFields, change, type EntryProps } from "./shared";
+
+const mergeDismissed = signal<Record<string, boolean>>({});
+
 export function AccountDetail(p: EntryProps) {
-  const openSite = (url: string) => void openUrl(url).catch(() => toast("无法打开该网址"));
+  const openSite = (url: string) => void openUrl(openableSiteUrl(url)).catch(() => toast("无法打开该网址"));
   const openSites = () => {
     const list = websites(p.item.url ?? "");
     if (list.length === 1) openSite(list[0]);
     else void Menu.popup(list.map((url) => ({ label: url, onSelect: () => openSite(url) })));
   };
+  const related = () =>
+    p.item.isDeleted || mergeDismissed()[p.item.id] ? [] : relatedAccountsFor(p.item, items());
   const editable = () => p.editing && !p.item.isDeleted;
   // Keep the pre-normalization credential available until the store has a baseline with IDs.
   const repaired = new Map<string, any>();
@@ -92,6 +100,39 @@ export function AccountDetail(p: EntryProps) {
   return (
     <>
       <EntryHero item={p.item} editing={editable()} />
+      <If when={related().length > 0}>
+        <Banner
+          tone="info"
+          icon="merge"
+          title={`发现 ${related().length} 个关联网站账号（${related()[0]?.root ?? "关联网站"}）`}
+          actions={
+            <Row gap={6}>
+              <Btn
+                testID="merge-suggest-btn"
+                kind="primary"
+                icon="merge"
+                label="合并账号…"
+                onPress={() => openMergeAccountsSheet(p.item.id, related().map((r) => r.item.id))}
+              />
+              <Btn
+                kind="ghost"
+                label="忽略"
+                onPress={() => mergeDismissed.set({ ...mergeDismissed(), [p.item.id]: true })}
+              />
+            </Row>
+          }
+        >
+          {(() => {
+            const rel = related();
+            const sameCnt = rel.filter((r) => r.kind === "same").length;
+            const diffCnt = rel.length - sameCnt;
+            const parts: string[] = [];
+            if (sameCnt) parts.push(`${sameCnt} 个账号密码一致（去重）`);
+            if (diffCnt) parts.push(`${diffCnt} 个不同（转附加账号）`);
+            return `${parts.join("，")}；网站支持 *. 通配或逐条保留。`;
+          })()}
+        </Banner>
+      </If>
       <If when={audit()[p.item.id] && !p.item.isDeleted}>
         <Banner
           tone="warn"
@@ -297,14 +338,25 @@ function Websites(p: { item: any; editing: boolean; open: (url: string) => void 
         <If when={websites(p.item.url ?? "").length} else={<Field label="网站" value="" />}>
           {websites(p.item.url ?? "").map((url, i) => {
             const host = hostOf(url);
+            const wild = isWildcardSite(url);
             const full = url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
             return row(
               <>
                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <T size={13} weight="600" lines={1} selectable>
-                    {host || url}
-                  </T>
-                  <If when={full !== host}>
+                  <Row gap={6} wrap>
+                    <T size={13} weight="600" lines={1} selectable>
+                      {host || url}
+                    </T>
+                    <If when={wild}>
+                      <Pill tone="blue">通配子域名</Pill>
+                    </If>
+                  </Row>
+                  <If when={wild}>
+                    <T size={11.5} color={c().muted} lines={1}>
+                      自动匹配 {host.slice(2)} 下的所有子域名
+                    </T>
+                  </If>
+                  <If when={!wild && full !== host}>
                     <T size={11.5} color={c().muted} lines={1} selectable>
                       {url}
                     </T>
@@ -358,7 +410,7 @@ function Websites(p: { item: any; editing: boolean; open: (url: string) => void 
               }
             />
             <T size={11} color={c().faint} style={{ flex: 1 }}>
-              每个网站按完整主机名匹配，子域名需单独添加。
+              支持完整主机名或 *.domain.com 通配子域名（匹配任意一级子域名）。
             </T>
           </Row>
         </View>,

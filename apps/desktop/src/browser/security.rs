@@ -109,7 +109,8 @@ pub fn signing_identity(path: &Path) -> Option<Vec<u8>> {
 /// its peer, so cache the expected file's validated identity until the file itself
 /// changes (device, inode, size or modification time). The connecting process is
 /// still validated dynamically on every connection.
-fn cached_code_hash(path: &Path) -> Option<Vec<u8>> {
+#[allow(dead_code)]
+pub fn cached_code_hash(path: &Path) -> Option<Vec<u8>> {
     use std::os::unix::fs::MetadataExt;
     type Key = (u64, u64, u64, i64, i64);
     static CACHE: std::sync::Mutex<Option<(std::path::PathBuf, Key, Vec<u8>)>> =
@@ -134,6 +135,36 @@ fn cached_code_hash(path: &Path) -> Option<Vec<u8>> {
         *cache = Some((path.to_path_buf(), key, hash.clone()));
     }
     Some(hash)
+}
+/// Cache the validated signing identity of a binary (such as `current_exe()`)
+/// keyed by filesystem metadata so persistent helper processes avoid repeating
+/// strict full-binary validation on every status poll.
+#[allow(dead_code)]
+pub fn cached_signing_identity(path: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    type Key = (u64, u64, u64, i64, i64);
+    static CACHE: std::sync::Mutex<Option<(std::path::PathBuf, Key, Vec<u8>)>> =
+        std::sync::Mutex::new(None);
+    let meta = std::fs::metadata(path).ok()?;
+    let key: Key = (
+        meta.dev(),
+        meta.ino(),
+        meta.size(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+    );
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((cached, k, identity)) = cache.as_ref() {
+            if cached == path && *k == key {
+                return Some(identity.clone());
+            }
+        }
+    }
+    let identity = signing_identity(path)?;
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((path.to_path_buf(), key, identity.clone()));
+    }
+    Some(identity)
 }
 pub fn peer(fd: i32, expected: &Path) -> bool {
     unsafe {

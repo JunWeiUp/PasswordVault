@@ -1,6 +1,6 @@
 {
   "name": "passwordvault-browser",
-  "version": "2.5.12",
+  "version": "2.5.14",
   "private": true,
   "type": "module",
   "scripts": {

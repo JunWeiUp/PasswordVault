@@ -9,6 +9,7 @@ import { c, fs, MONO } from "../theme";
 import { listNoteAssets } from "../api/noteAssets";
 import { openAssetPreviewSheet } from "./AssetPreviewSheet";
 import { documentFor, type Node } from "./model";
+import { notePalette, type NotePaperPalette } from "./paperTheme";
 import { project } from "./projection";
 
 function resolveDoc(item: Item): Node {
@@ -20,7 +21,8 @@ function resolveDoc(item: Item): Node {
   return documentFor({ id: item.id, note: item.note, noteFormat: "plain" });
 }
 
-export function NotePreviewView(props: { item: Item }) {
+export function NotePreviewView(props: { item: Item; paper?: NotePaperPalette }) {
+  const pal = () => props.paper ?? notePalette("vault");
   const onLinkPress = ({ url }: { url: string }) => {
     if (!url) return;
     if (url.startsWith("pv-wiki://")) {
@@ -62,42 +64,42 @@ export function NotePreviewView(props: { item: Item }) {
         codeBlockActions={[{ id: "copy", label: "复制代码" }]}
         onLinkPress={onLinkPress}
         styles={{
-          root: { fontSize: fs(14.5), lineHeight: fs(26), color: c().ink },
-          paragraph: { marginTop: 0, marginBottom: 12, lineHeight: fs(26), color: c().ink },
-          heading1: { fontSize: fs(21), lineHeight: fs(30), fontWeight: "700", marginTop: 10, marginBottom: 12, color: c().ink },
-          heading2: { fontSize: fs(17.5), lineHeight: fs(26), fontWeight: "600", marginTop: 24, marginBottom: 10, color: c().ink },
-          heading3: { fontSize: fs(15.5), lineHeight: fs(24), fontWeight: "600", marginTop: 18, marginBottom: 8, color: c().ink },
+          root: { fontSize: fs(15), lineHeight: fs(27), color: pal().ink },
+          paragraph: { marginTop: 0, marginBottom: 14, lineHeight: fs(27), color: pal().ink },
+          heading1: { fontSize: fs(22), lineHeight: fs(31), fontWeight: "700", marginTop: 10, marginBottom: 12, color: pal().ink },
+          heading2: { fontSize: fs(18), lineHeight: fs(27), fontWeight: "600", marginTop: 26, marginBottom: 10, color: pal().ink },
+          heading3: { fontSize: fs(15.5), lineHeight: fs(24), fontWeight: "600", marginTop: 18, marginBottom: 8, color: pal().ink },
           blockquote: {
-            borderLeftWidth: 3,
-            borderLeftColor: c().blueLine,
-            backgroundColor: c().soft2,
-            borderRadius: 6,
+            borderLeftWidth: 2.5,
+            borderLeftColor: pal().quoteBar,
+            backgroundColor: pal().quoteBg,
+            borderRadius: 8,
             paddingLeft: 14,
-            paddingRight: 12,
-            paddingVertical: 8,
-            marginTop: 4,
-            marginBottom: 14,
-            color: c().ink2,
+            paddingRight: 14,
+            paddingVertical: 10,
+            marginTop: 6,
+            marginBottom: 16,
+            color: pal().ink2,
           },
           list: { marginTop: 2, marginBottom: 14, gap: 6 },
-          listItem: { lineHeight: fs(25) },
-          listMarker: { color: c().muted },
+          listItem: { lineHeight: fs(26) },
+          listMarker: { color: pal().muted },
           codeBlock: {
-            backgroundColor: c().soft2,
+            backgroundColor: pal().panel,
             borderWidth: 1,
-            borderColor: c().line,
+            borderColor: pal().line,
             borderRadius: 8,
             padding: 12,
             marginTop: 4,
             marginBottom: 14,
           },
           codeBlockCode: { fontFamily: MONO, fontSize: fs(13), lineHeight: fs(21) },
-          code: { fontFamily: MONO, fontSize: fs(13), backgroundColor: c().soft2, color: c().blue, paddingHorizontal: 4, borderRadius: 4 },
-          link: { color: c().blue },
-          table: { marginTop: 6, marginBottom: 14, borderWidth: 1, borderColor: c().line, borderRadius: 8 },
-          tableHeaderCell: { backgroundColor: c().soft2, padding: 8, fontSize: fs(12.5), fontWeight: "600", color: c().muted },
-          tableCell: { padding: 8, fontSize: fs(13), borderTopWidth: 1, borderTopColor: c().line },
-          rule: { borderTopWidth: 1, borderTopColor: c().line, marginVertical: 18 },
+          code: { fontFamily: MONO, fontSize: fs(13), backgroundColor: pal().codeBg, color: pal().accent, paddingHorizontal: 5, borderRadius: 4 },
+          link: { color: pal().accent },
+          table: { marginTop: 6, marginBottom: 16, borderWidth: 1, borderColor: pal().line, borderRadius: 8 },
+          tableHeaderCell: { backgroundColor: pal().thBg, padding: 9, fontSize: fs(12.5), fontWeight: "600", color: pal().ink2 },
+          tableCell: { padding: 9, fontSize: fs(13.5), borderTopWidth: 1, borderTopColor: pal().line, color: pal().ink },
+          rule: { borderTopWidth: 1, borderTopColor: pal().line2, marginVertical: 18 },
         }}
       />
     </View>

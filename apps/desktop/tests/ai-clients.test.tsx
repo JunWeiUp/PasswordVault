@@ -118,3 +118,36 @@ test("AI 访问 stays pinned above 全部项目 and supports full paired-client 
   await app.press("text:停用接口");
   await app.waitFor("text:启用接口");
 });
+
+test("owner sets the default lease and one approval skips repeat prompts", async () => {
+  const app = await unlocked();
+  await app.press("id:nav-ai");
+  await app.waitFor("id:ai-workspace-hero");
+  if (app.texts().includes("启用接口")) {
+    await app.press("text:启用接口");
+    await app.waitFor("text:停用接口");
+  }
+  await app.press("id:ai-pair-client-btn");
+  await app.waitFor("id:ai-pair-sheet");
+  await app.press("id:ai-pair-copy-btn");
+  await app.waitFor("text:完成");
+  await app.press("text:完成");
+
+  await app.press("label:账号摘要");
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("账号 ·")));
+  // The default chosen in the workspace preselects the approval sheet.
+  await app.waitFor("id:ai-lease-card");
+  await app.press("text:1 小时");
+  await app.press("text:此条目全部");
+  await app.waitFor("text:这个条目的密码、私钥、隐藏字段等都免确认");
+
+  const has = (part: string) => app.texts().some((t) => t.includes(part));
+  const trial = app.texts().find((t) => /^请求 .+ 密码$/.test(t));
+  expect(!!trial).toBe(true);
+  await app.press(`text:${trial}`);
+  await app.waitFor("id:ai-lease-picker");
+  await app.waitFor("text:允许 · 1 小时内免确认");
+  await app.press("id:ai-approve-btn");
+  await app.waitUntil(() => !app.texts().includes("之后多久内不再询问"));
+  await app.waitUntil(() => has("全部敏感字段") && has("剩余 60 分钟"));
+});
