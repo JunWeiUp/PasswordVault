@@ -4,7 +4,7 @@
 import { cleanup, signal, Scroll, View } from "nsh";
 import { Ai } from "passwordvault/native";
 import { desktopCapabilities } from "../native";
-import { Banner, Btn, Card, IconBtn, IconTile, ListRow, Pill, Row, SheetFooter, SheetTitle, T, TextBox, Toggle, copySecret, openSheet } from "../kit";
+import { Banner, Btn, Card, IconBtn, IconTile, ListRow, Pill, Row, SegmentedChoice, SheetFooter, SheetTitle, T, TextBox, Toggle, copySecret, openSheet } from "../kit";
 import { Icon } from "../icons";
 import { items, noteCategories, onLock, phase, settings as vaultSettings, toast, vaultInstance, TYPE_NAME, type Item } from "../store";
 import { c } from "../theme";
@@ -13,7 +13,7 @@ import { AI_OPS, AI_RESULTS, aiError, relativeAuditTime } from "../api/aiAccess"
 import { buildAiClientViews } from "../api/aiClients";
 import { MCP_TOOLS } from "../api/mcpTools";
 import { aiSetupInstructions } from "./setup";
-import { aiFieldLabel, aiSettings, aiWritableCategories, cfg, change, control, refresh, setCategoryAiWritable, status } from "./index";
+import { LEASE_DURATIONS, LEASE_SCOPE_NOTES, LEASE_SCOPES, aiFieldLabel, aiSettings, aiWritableCategories, cfg, change, control, leaseDefault, refresh, setCategoryAiWritable, status, type LeaseDefault } from "./index";
 import {
   HeroClientStrip,
   PairedClientsCard,
@@ -281,16 +281,30 @@ export function AiWorkspacePage() {
       compact={() => width() < 760}
       onManage={manageClients}
     />;
-    const leaseCard = <If when={leases().length > 0}><Card title="免确认授权" note="只保存在内存中，锁定、暂停客户端或到期后自动结束。" right={<Btn label="全部结束" kind="ghost" onPress={() => endLeases()} />}>
-      <Divided rows={leases()} render={(lease: any) => {
+    const saveLeaseDefault = (next: LeaseDefault) => {
+      void change({ op: "configure", aiAccessLeaseDefault: next });
+      vaultSettings.update((s) => ({ ...s, aiAccessLeaseDefault: next }));
+    };
+    const leaseLabel = (lease: any) =>
+      lease.entryId === "*" ? "所有已开放条目 · 全部敏感字段"
+        : `${titleOf(lease.entryId) || "条目"} · ${lease.field === "*" ? "全部敏感字段" : aiFieldLabel(lease.field)}`;
+    const leaseCard = <View testID="ai-lease-card"><Card title="免确认授权" note="批准敏感字段时可选时长与范围；这里设置弹窗的默认选项。授权只保存在内存中，锁定、暂停客户端或到期后自动结束。" right={<If when={leases().length > 0}><Btn label="全部结束" kind="ghost" onPress={() => endLeases()} /></If>}>
+      <View style={{ gap: 8 }}>
+        <T size={11.5} color={c().muted}>默认时长</T>
+        <SegmentedChoice testID="ai-lease-default-duration" wrap disabled={!enabled()} value={String(leaseDefault().seconds)} options={LEASE_DURATIONS.filter(([k]) => k !== "once")} onChange={(v) => saveLeaseDefault({ ...leaseDefault(), seconds: Number(v) })} />
+        <T size={11.5} color={c().muted}>默认范围</T>
+        <SegmentedChoice testID="ai-lease-default-scope" disabled={!enabled()} value={leaseDefault().scope} options={LEASE_SCOPES} onChange={(v) => saveLeaseDefault({ ...leaseDefault(), scope: v })} />
+        <T size={11} color={leaseDefault().scope === "client" ? c().orange : c().faint}>{LEASE_SCOPE_NOTES[leaseDefault().scope]}</T>
+      </View>
+      <If when={leases().length > 0}><Divided rows={leases()} render={(lease: any) => {
         const cv = clientViews().find((v) => v.id === lease.client);
         return <Row gap={10}>
           <IconTile name="clock" />
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}><T size={12.5} weight="500" lines={1}>{titleOf(lease.entryId) || "条目"} · {aiFieldLabel(lease.field)}</T><T size={11} color={c().muted}>{`${clientName(lease.client)}${cv ? ` #${cv.fingerprint}` : ""} · ${lease.reveal ? "可返回明文" : "仅剪贴板"} · ${lease.secondsLeft == null ? "锁定前有效" : `剩余 ${Math.max(1, Math.ceil(lease.secondsLeft / 60))} 分钟`}`}</T></View>
-          <Btn label="结束" onPress={() => endLeases({ entryId: lease.entryId, field: lease.field })} />
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}><T size={12.5} weight="500" lines={1}>{leaseLabel(lease)}</T><T size={11} color={c().muted}>{`${clientName(lease.client)}${cv ? ` #${cv.fingerprint}` : ""} · ${lease.reveal ? "可返回明文" : "仅剪贴板"} · ${lease.secondsLeft == null ? "锁定前有效" : `剩余 ${Math.max(1, Math.ceil(lease.secondsLeft / 60))} 分钟`}`}</T></View>
+          <Btn label="结束" onPress={() => endLeases({ entryId: lease.entryId, field: lease.field, clientId: lease.client })} />
         </Row>;
-      }} />
-    </Card></If>;
+      }} /></If>
+    </Card></View>;
     const noteWriteCard = <Card
       title="个人知识库 · AI 免弹窗自动保存与资产归档"
       note="适合长期存放持仓、健康数据、工作经历与事件记录。仅对下方白名单目录开放写入与 PDF/Word 归档，绝不修改任何账号/卡片/设备/钱包。"

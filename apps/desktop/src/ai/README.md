@@ -127,10 +127,16 @@ ownership and encrypted integrity.
   `TransientType`, clears it after 30 seconds if nothing else was copied, and returns only
   `{delivered, clearsAfterSeconds, approval}` so the secret never enters the AI context.
   `reveal` returns `{value}`; the approval sheet warns that the client will see plaintext.
-- The approver may allow once or start a lease for that client/entry/field: 15 minutes for
-  any field, or until lock for phone/address/postal-code fields only. A reveal lease also
+- The approver may allow once or start a lease for that client, choosing its length
+  (5 minutes to 8 hours, at most 24 hours over the control API, or until lock) and reach:
+  `field` (this entry and field), `entry` (every secret field of this entry) or `client`
+  (every secret field of any entry the client may already read; scopes, exclusions and
+  wallet rules still apply). The sheet starts from the owner's default
+  `aiAccessLeaseDefault` (`{seconds, scope}`, default 15 minutes / `field`); saving only
+  that default does not end active leases. A reveal lease also
   covers clipboard requests, not the reverse. Leases live only in memory, are listed by
-  `status` (`leases`), ended with control op `end_leases` (all, or `entryId`/`field`), and
+  `status` (`leases`; `*` marks an entry- or client-wide lease), ended with control op
+  `end_leases` (all, `clientId`, or `entryId`/`field`), and
   are cleared on lock, `configure`, `exclude` and `revoke`. Lease reads are audited as
   `AllowedByLease`.
 - `get` on an existing, non-deleted, non-excluded entry in an enabled category returns
@@ -148,7 +154,7 @@ requires a new request. Consumed approvals cannot be replayed.
 Only the core `settings` operation writes configuration:
 `aiAccessEnabled`, `aiAccessScopes` (`accounts`, `profiles`, `devices`, `notes`, `noteAssets`),
 `aiAccessClients` (token SHA-256 digest and name), `aiAccessExcludedEntries`,
-`aiAccessNoteAutoWrite`, `aiAccessNoteWritableCategories`, `aiAccessNoteAssetText`,
+`aiAccessNoteAutoWrite`, `aiAccessNoteWritableCategories`, `aiAccessNoteAssetText`, `aiAccessLeaseDefault`,
 `aiAccessAliases`, `aiAccessOrdinaryFiles`, `aiAccessAudit`. Missing settings mean
 OFF/deny. No plaintext settings file exists. The UI strips token digests from its status response.
 
