@@ -71,7 +71,12 @@ mod implementation {
             }
             _ => {}
         }
-        let auth = grants::authorization(directory, id, &token).ok();
+        let needs_auth = matches!(op.as_str(), "status" | "sync-save" | "matches" | "fill");
+        let auth = if needs_auth {
+            grants::authorization(directory, id, &token).ok()
+        } else {
+            None
+        };
         let read = auth.as_ref().is_some_and(|a| a.read);
         if matches!(op.as_str(), "matches" | "fill") && read {
             request["op"] = format!("authorized-{op}").into();

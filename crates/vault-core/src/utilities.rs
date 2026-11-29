@@ -242,12 +242,83 @@ pub fn generate_secret(request: &Value) -> Result<Value> {
     Ok(json!({ "password": password }))
 }
 
+/// Parses a single site token (exact URL/host or `*.suffix` wildcard) into
+/// `(scheme, host_or_wildcard)`. Bare entries default to `"https"`.
+/// Wildcard entries require a registrable suffix (`psl::domain_str`), rejecting `*.com` etc.
+fn parse_site_entry(entry: &str) -> Option<(&'static str, String)> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (scheme, rest) = if let Some(r) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))
+    {
+        ("https", r)
+    } else if let Some(r) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("HTTP://"))
+    {
+        ("http", r)
+    } else if trimmed.contains("://") {
+        return None;
+    } else {
+        ("https", trimmed)
+    };
+    if let Some(wild_rest) = rest.strip_prefix("*.") {
+        // Reject userinfo, paths with weird chars, or multiple wildcards; parse suffix as host.
+        let host_part = wild_rest.split(['/', '?', '#']).next().unwrap_or("");
+        if host_part.is_empty() || host_part.contains('*') || host_part.contains('@') {
+            return None;
+        }
+        let parsed = Url::parse(&format!("{scheme}://{host_part}")).ok()?;
+        let suffix = parsed.host_str()?.to_ascii_lowercase();
+        psl::domain_str(&suffix)?;
+        return Some((scheme, format!("*.{suffix}")));
+    }
+    let u = Url::parse(trimmed)
+        .or_else(|_| Url::parse(&format!("https://{trimmed}")))
+        .ok()?;
+    let resolved_scheme = match u.scheme() {
+        "https" => "https",
+        "http" => "http",
+        _ => return None,
+    };
+    let host = u.host_str()?.to_ascii_lowercase();
+    Some((resolved_scheme, host))
+}
+
+/// Host key stored in the SQLCipher browser projection index (`host` or `*.suffix`).
+pub fn site_entry_index_host(entry: &str) -> Option<String> {
+    parse_site_entry(entry).map(|(_, host)| host)
+}
+
+/// Checks whether a saved site token matches a browser `origin` without weakening HTTPS→HTTP
+/// downgrade protection or allowing public-suffix wildcards.
+pub fn site_entry_matches_origin(entry: &str, origin: &Url) -> bool {
+    let Some(origin_host) = origin.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    let Some((scheme, pattern)) = parse_site_entry(entry) else {
+        return false;
+    };
+    if scheme == "https" && origin.scheme() != "https" {
+        return false;
+    }
+    if let Some(suffix) = pattern.strip_prefix("*.") {
+        origin_host.len() > suffix.len() + 1
+            && origin_host.ends_with(suffix)
+            && origin_host.as_bytes()[origin_host.len() - suffix.len() - 1] == b'.'
+    } else {
+        origin_host == pattern
+    }
+}
+
 pub fn matching_accounts(items: &[Value], origin: &str) -> Result<Value> {
     let origin = Url::parse(origin).map_err(|_| VaultError::InvalidData)?;
     if !["https", "http"].contains(&origin.scheme()) || origin.host_str().is_none() {
         return Err(VaultError::InvalidData);
     }
-    let host = origin.host_str().unwrap();
     let result: Vec<Value> = items
         .iter()
         .filter(|v| v["type"] == "password" && v["isDeleted"] != true)
@@ -255,15 +326,7 @@ pub fn matching_accounts(items: &[Value], origin: &str) -> Result<Value> {
             v["url"].as_str().is_some_and(|s| {
                 // Same separators as the desktop and mobile site editors.
                 s.split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-                    .any(|entry| {
-                        Url::parse(entry)
-                            .or_else(|_| Url::parse(&format!("https://{entry}")))
-                            .is_ok_and(|u| {
-                                ["https", "http"].contains(&u.scheme())
-                                    && u.host_str() == Some(host)
-                                    && (u.scheme() != "https" || origin.scheme() == "https")
-                            })
-                    })
+                    .any(|entry| site_entry_matches_origin(entry, &origin))
             })
         })
         .map(|v| json!({"id":v["id"],"title":v["title"],"username":v["username"]}))
@@ -596,5 +659,84 @@ mod structured_fill_tests {
         assert!(!structured_items(&items)
             .to_string()
             .contains(concat!("4000", "0000", "0000", "0002")));
+    }
+
+    #[test]
+    fn wildcard_subdomain_matching_and_security_guards() {
+        let items = vec![
+            json!({"id":"aws","type":"password","title":"AWS","url":"*.signin.aws.amazon.com","username":"ops","password":"secret"}),
+            json!({"id":"broad","type":"password","title":"TooBroad","url":"*.com *.co.uk","username":"bad","password":"secret"}),
+            json!({"id":"exact","type":"password","title":"Exact","url":"app.example.com","username":"u","password":"secret"}),
+        ];
+        let matched =
+            matching_accounts(&items, "https://ap-southeast-2.signin.aws.amazon.com").unwrap();
+        assert_eq!(matched.as_array().unwrap().len(), 1);
+        assert_eq!(matched[0]["id"], "aws");
+
+        let matched2 =
+            matching_accounts(&items, "https://us-east-1.signin.aws.amazon.com").unwrap();
+        assert_eq!(matched2.as_array().unwrap().len(), 1);
+        assert_eq!(matched2[0]["id"], "aws");
+
+        // Never weaken HTTPS->HTTP downgrade protection.
+        assert_eq!(
+            matching_accounts(&items, "http://ap-southeast-2.signin.aws.amazon.com")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        // Bare suffix and suffix-confusion hosts must not match.
+        assert_eq!(
+            matching_accounts(&items, "https://signin.aws.amazon.com")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            matching_accounts(&items, "https://evil-signin.aws.amazon.com")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        // Public-suffix wildcards like *.com and *.co.uk must never match.
+        assert_eq!(
+            matching_accounts(&items, "https://anything.com")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            matching_accounts(&items, "https://anything.co.uk")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        // Exact host entries still match only exact hostname.
+        assert_eq!(
+            matching_accounts(&items, "https://sub.app.example.com")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(
+            matching_accounts(&items, "https://app.example.com")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

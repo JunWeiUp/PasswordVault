@@ -177,12 +177,6 @@ fn dispatch(
         crate::events::notify("status");
         return Ok(json!({"ok":true}));
     }
-    let current = settings(session);
-    if op == "status" {
-        return Ok(
-            json!({"ok":true,"version":2,"unlocked":current.is_ok(),"paired":current.as_ref().is_ok_and(|s|wire::paired(s,id,request["token"].as_str().unwrap_or("")))}),
-        );
-    }
     if matches!(op, "sync-save" | "authorized-matches" | "authorized-fill") {
         use base64::Engine;
         let grant = zeroize::Zeroizing::new(
@@ -208,6 +202,12 @@ fn dispatch(
             saved();
         }
         return Ok(json!({"ok":true,"data":data}));
+    }
+    let current = settings(session);
+    if op == "status" {
+        return Ok(
+            json!({"ok":true,"version":2,"unlocked":current.is_ok(),"paired":current.as_ref().is_ok_and(|s|wire::paired(s,id,request["token"].as_str().unwrap_or("")))}),
+        );
     }
     let mut current = current.map_err(|_| "locked")?;
     if op == "pair" {
@@ -374,17 +374,42 @@ pub(crate) fn start(
         .map_err(|_| "unavailable")?;
     started.push(directory.into());
     std::thread::spawn(move || {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const MAX_CONCURRENT_CLIENTS: usize = 16;
+        struct Slot(Arc<AtomicUsize>);
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let active = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-            if !security::peer(stream.as_raw_fd(), &helper) {
+            if active
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    (n < MAX_CONCURRENT_CLIENTS).then_some(n + 1)
+                })
+                .is_err()
+            {
                 continue;
             }
-            if let Ok(request) = wire::read(&mut stream, 65536) {
-                let result = dispatch(&session, &id, request).unwrap_or_else(|e| wire::failure(&e));
-                let _ = wire::write(&mut stream, &result);
-            }
+            let slot = Slot(active.clone());
+            let session = session.clone();
+            let id = id.clone();
+            let helper = helper.clone();
+            std::thread::spawn(move || {
+                let _slot = slot;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+                if !security::peer(stream.as_raw_fd(), &helper) {
+                    return;
+                }
+                if let Ok(request) = wire::read(&mut stream, 65536) {
+                    let result =
+                        dispatch(&session, &id, request).unwrap_or_else(|e| wire::failure(&e));
+                    let _ = wire::write(&mut stream, &result);
+                }
+            });
         }
     });
     Ok(())

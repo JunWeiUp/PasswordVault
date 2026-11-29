@@ -33,12 +33,12 @@ pub fn desktop_key(directory: &Path, identity: &[u8]) -> String {
 }
 fn desktop_account(directory: &Path) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|_| "unavailable")?;
-    let req = security::signing_identity(&exe).ok_or("unavailable")?;
+    let req = security::cached_signing_identity(&exe).ok_or("unavailable")?;
     Ok(desktop_key(directory, &req))
 }
 fn legacy_desktop_account(directory: &Path) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
-    let hash = security::code_hash(&exe)?;
+    let hash = security::cached_code_hash(&exe)?;
     Some(desktop_key(directory, &hash))
 }
 fn desktop_record(directory: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
