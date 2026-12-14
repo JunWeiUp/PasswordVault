@@ -8,7 +8,10 @@ from ci_changes import NATIVE, SCOPES, classify, requested
 
 class CIChangesTests(unittest.TestCase):
     def test_documentation_does_not_build_clients(self):
-        self.assertEqual(classify(['README.md', 'docs/design/hero.png', 'apps/android/README.md', '']), set())
+        self.assertEqual(classify([
+            'README.md', 'docs/design/hero.png', 'apps/android/README.md',
+            'site/index.html', 'site/sitemap.xml', '.github/workflows/pages.yml', '',
+        ]), set())
 
     def test_native_platform_changes_stay_scoped(self):
         for platform in ['macos', 'browser', 'android', 'ios']:

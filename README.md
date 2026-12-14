@@ -17,6 +17,7 @@
 
   <p><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
   <p>
+    <a href="https://junweiup.github.io/PasswordVault/"><strong>Website</strong></a> ·
     <a href="#gallery">Gallery</a> ·
     <a href="#local-ai-mcp">Local AI (MCP)</a> ·
     <a href="#architecture">Architecture</a> ·

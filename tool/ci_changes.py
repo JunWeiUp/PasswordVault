@@ -11,8 +11,9 @@ def classify(paths):
     for path in paths:
         if not path:
             continue
-        if path.startswith('docs/') or path.endswith('.md') or path in {
+        if path.startswith(('docs/', 'site/')) or path.endswith('.md') or path in {
             'LICENSE', '.gitignore', '.gitleaks.toml', '.gitattributes', 'Makefile',
+            '.github/workflows/pages.yml',
         }:
             continue
         if path.startswith(('crates/', '.cargo/')) or path in {'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'}:

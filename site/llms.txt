@@ -1,0 +1,44 @@
+# PasswordVault
+
+> Local-first, MIT open-source encrypted vault for passwords, personal knowledge notes, and AI-safe credentials (Local MCP), built on a shared Rust 1.98 core across macOS, Windows, iOS, Android, and Chromium.
+
+- Website: https://junweiup.github.io/PasswordVault/
+- Repository: https://github.com/JunWeiUp/PasswordVault
+- Latest Release: https://github.com/JunWeiUp/PasswordVault/releases/latest (v2.5.12, developer preview)
+- License: MIT (https://github.com/JunWeiUp/PasswordVault/blob/main/LICENSE)
+- Install Guide: https://github.com/JunWeiUp/PasswordVault/blob/main/config/release/INSTALL.md
+
+## Status & Security Notice
+
+PasswordVault is currently a developer preview (`v2.5.12`). An independent third-party security audit and app-store notarization have not yet been completed. Evaluate with fictional sample data only.
+
+## Core Capabilities
+
+1. **Shared Rust 1.98 Cryptographic Core (`crates/vault-core`)**:
+   - SQLCipher authenticated storage and Argon2id (64 MiB, 3 passes, random salt) root-key wrapping.
+   - 64 KiB AES-256-GCM chunked attachments (`blobs/`, up to 100 MB per asset) with domain-separated AAD.
+   - No plaintext master password persisted on disk; 30-second concealed clipboard auto-clear; `0700` external-edit temporary directories wiped on lock.
+
+2. **Local AI (MCP) Bridge (`pv-mcp`)**:
+   - Connects local AI coding agents (Claude Code, Codex, Cursor) over a UID-checked local Unix socket.
+   - Five tools (`find`, `read`, `create`, `update`, `delete`) defined in `apps/desktop/src/ai/tools.schema.json`.
+   - Permission tiers:
+     - Ordinary fields in enabled scopes (`accounts`, `profiles`, `devices`, `notes`): direct read.
+     - Agent writes (`create`, `update`, `delete`): rate-limited (<= 10/min per client), immutable encrypted revision history, soft delete to Trash.
+     - Sensitive secrets (passwords, private keys, card numbers, secret commands): per-request native approval dialog with default 30-second clipboard-only delivery so secrets stay out of AI prompts.
+     - Crypto wallets, seed phrases, and TOTP secrets: never exposed.
+
+3. **Encrypted Knowledge Base & Accounts**:
+   - Hierarchical folders, structured properties, `[[wikilinks]]`, diff history, and one-click encrypted write-back after external edits (Excel, Word, PDF).
+   - Multi-login accounts, linked live 2FA/TOTP codes, ES256 passkeys, cards, documents, and full password history.
+
+4. **Four Native Client Stacks & Five Release Packages**:
+   - **macOS ZIP** (macOS 14+ Apple Silicon, Native Shell TSX + Rust, includes `pv-mcp` and `pv-browser-host`)
+   - **Windows x64 ZIP** (Windows 10/11 x64 portable preview)
+   - **Android ARM64 APK** (Android 8.0+, Kotlin / Jetpack Compose with system Autofill)
+   - **iOS Simulator ZIP** (iOS/iPadOS 16+, SwiftUI with system AutoFill)
+   - **Chromium Extension ZIP** (Manifest V3 for Chrome/Edge; explicit fill/save, exact-hostname matching, HTTPS-to-HTTP downgrade protection, native Mac bridge or standalone encrypted IndexedDB vault)
+
+5. **User-Controlled Sync & Backups**:
+   - Self-hosted end-to-end encrypted relay via `common-relay` (https://github.com/JunWeiUp/common-relay) with QR-joined symmetric device groups and preserved revision history.
+   - User-owned WebDAV sync and encrypted `.pvbackup` archives.
